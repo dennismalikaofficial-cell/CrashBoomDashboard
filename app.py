@@ -7,30 +7,34 @@ import streamlit as st
 BRIDGE_URL_DEFAULT = "http://127.0.0.1:8000"
 BRIDGE_SECRET_DEFAULT = "dennis_secret_998877"
 
-FALLBACK_WEEKLY_SCHEDULE = {
-    "Monday": ["Boom 1000 Index", "Step Index"],
-    "Tuesday": ["Crash 1000 Index", "Volatility 75 Index", "XAUUSD"],
-    "Wednesday": ["Boom 500 Index", "Step Index", "EURUSD"],
-    "Thursday": ["Crash 500 Index", "Volatility 75 Index", "XAUUSD"],
-    "Friday": ["Boom 300 Index", "Step Index"],
-    "Saturday": ["Boom 1000 Index", "Crash 1000 Index"],
-    "Sunday": ["Step Index", "Volatility 75 Index"],
-}
-
-ALL_SYMBOLS = [
+ALL_BOOM_CRASH = [
     "Boom 1000 Index",
     "Boom 500 Index",
     "Boom 300 Index",
     "Crash 1000 Index",
     "Crash 500 Index",
     "Crash 300 Index",
-    "Step Index",
-    "Volatility 75 Index",
-    "XAUUSD",
-    "EURUSD",
 ]
 
-st.set_page_config(page_title="Malika Synthetic Edge Dashboard", layout="wide")
+FALLBACK_WEEKLY_SCHEDULE = {
+    "Monday": ["Boom 1000 Index", "Crash 1000 Index"],
+    "Tuesday": ["Boom 500 Index", "Crash 500 Index"],
+    "Wednesday": ["Boom 1000 Index", "Crash 500 Index"],
+    "Thursday": ["Boom 500 Index", "Crash 1000 Index"],
+    "Friday": ["Boom 300 Index", "Crash 300 Index"],
+    "Saturday": ["Boom 1000 Index", "Crash 1000 Index"],
+    "Sunday": ["Boom 500 Index", "Crash 500 Index"],
+}
+
+st.set_page_config(page_title="Malika Boom & Crash Spike Edge", layout="wide")
+
+
+def clean_bc_list(syms) -> list[str]:
+    if not syms:
+        return ["Boom 1000 Index", "Crash 1000 Index"]
+    out = [s for s in syms if s in ALL_BOOM_CRASH]
+    return out if out else ["Boom 1000 Index", "Crash 1000 Index"]
+
 
 for k, v in {
     "bridge_schedule": None,
@@ -47,8 +51,8 @@ for k, v in {
     "cfg_trail_sl_on": False,
     "cfg_trail_start_usd": 0.60,
     "cfg_trail_step_usd": 0.30,
-    "cfg_max_syms": 3,
-    "cfg_symbols": ["Boom 1000 Index", "Crash 1000 Index", "Step Index"],
+    "cfg_max_syms": 2,
+    "cfg_symbols": ["Boom 1000 Index", "Crash 1000 Index"],
     "cfg_timeframe": "M1",
     "cfg_lot": 0.20,
     "cfg_std_sl_on": False,
@@ -96,7 +100,7 @@ def hydrate_from_payload(payload: dict, force: bool = False):
     if "trail_step_dollars" in payload:
         st.session_state["cfg_trail_step_usd"] = float(payload["trail_step_dollars"])
     if "max_concurrent_symbols" in payload:
-        st.session_state["cfg_max_syms"] = int(payload["max_concurrent_symbols"])
+        st.session_state["cfg_max_syms"] = max(1, min(int(payload["max_concurrent_symbols"]), 4))
     if "std_sl_enabled" in payload:
         st.session_state["cfg_std_sl_on"] = bool(payload["std_sl_enabled"])
     if "std_sl_dollars" in payload:
@@ -114,7 +118,7 @@ def hydrate_from_payload(payload: dict, force: bool = False):
     if "lot" in payload:
         st.session_state["cfg_lot"] = float(payload["lot"])
     if payload.get("active_symbols") and not st.session_state.get("cfg_use_schedule"):
-        st.session_state["cfg_symbols"] = list(payload["active_symbols"])
+        st.session_state["cfg_symbols"] = clean_bc_list(payload["active_symbols"])
 
     st.session_state["cfg_hydrated"] = True
 
@@ -132,7 +136,7 @@ def fetch_status(
         f"{bridge_url.rstrip('/')}/status",
         params={
             "secret": bridge_secret,
-            "symbols": ",".join(symbols),
+            "symbols": ",".join(clean_bc_list(symbols)),
             "timeframe": timeframe,
             "use_daily_schedule": use_sched,
         },
@@ -140,7 +144,7 @@ def fetch_status(
     )
     payload = r.json()
     if payload.get("scheduled_symbols"):
-        st.session_state["bridge_schedule"] = payload["scheduled_symbols"]
+        st.session_state["bridge_schedule"] = clean_bc_list(payload["scheduled_symbols"])
     if payload.get("today_name"):
         st.session_state["bridge_today_name"] = payload["today_name"]
     st.session_state["last_payload"] = payload
@@ -170,7 +174,7 @@ def push_mode_settings(bridge_url: str, bridge_secret: str, active_symbols: list
             "alt_sl_dollars": float(st.session_state["cfg_alt_sl_usd"]),
             "manual_tp_enabled": bool(st.session_state["cfg_tp_on"]),
             "tp_dollars": float(st.session_state["cfg_tp_usd"]),
-            "symbols": active_symbols,
+            "symbols": clean_bc_list(active_symbols),
             "timeframe": st.session_state["cfg_timeframe"],
             "lot": float(st.session_state["cfg_lot"]),
         },
@@ -182,7 +186,7 @@ def push_mode_settings(bridge_url: str, bridge_secret: str, active_symbols: list
 # ===================== SIDEBAR ACTION DRAWERS =====================
 with st.sidebar:
     st.markdown("### 🎛️ Control Center")
-    st.caption("Click any button below to open its controls.")
+    st.caption("Boom & Crash Spike Engine Only")
 
     with st.popover("🔐 MT5 Login & Bridge Connection", use_container_width=True):
         bridge_url = st.text_input("Bridge URL", value=BRIDGE_URL_DEFAULT)
@@ -215,32 +219,32 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Bridge error: {exc}")
 
-    with st.popover("📅 Timetable & Symbol Selection", use_container_width=True):
+    with st.popover("📅 Boom & Crash Symbol Selection", use_container_width=True):
         st.session_state["cfg_use_schedule"] = st.toggle(
-            "Daily Product Timetable",
+            "Daily Boom/Crash Rotation",
             value=st.session_state["cfg_use_schedule"],
         )
         st.session_state["cfg_max_syms"] = st.slider(
-            "Max Concurrent Symbols",
-            min_value=2,
+            "Max Concurrent Spike Pairs",
+            min_value=1,
             max_value=4,
             value=st.session_state["cfg_max_syms"],
         )
         today_name = st.session_state.get("bridge_today_name") or datetime.now().strftime("%A")
-        todays_focus = (
+        todays_focus = clean_bc_list(
             st.session_state.get("bridge_schedule")
-            or FALLBACK_WEEKLY_SCHEDULE.get(today_name, ALL_SYMBOLS[:3])
+            or FALLBACK_WEEKLY_SCHEDULE.get(today_name, ALL_BOOM_CRASH[:2])
         )
         if st.session_state["cfg_use_schedule"]:
             st.info(f"**{today_name}:** {', '.join(todays_focus)}")
             resolved_syms = todays_focus[: int(st.session_state["cfg_max_syms"])]
         else:
             picked = st.multiselect(
-                "Manual Symbols",
-                options=ALL_SYMBOLS,
-                default=st.session_state["cfg_symbols"],
+                "Boom & Crash Pairs",
+                options=ALL_BOOM_CRASH,
+                default=clean_bc_list(st.session_state["cfg_symbols"]),
             )
-            st.session_state["cfg_symbols"] = picked or ["Boom 1000 Index"]
+            st.session_state["cfg_symbols"] = clean_bc_list(picked)
             resolved_syms = st.session_state["cfg_symbols"][: int(st.session_state["cfg_max_syms"])]
 
         st.divider()
@@ -266,7 +270,7 @@ with st.sidebar:
                 value=int(st.session_state["cfg_sess_end"]),
                 step=1,
             )
-        st.caption("Recommended EAT windows: 17:00-23:00 (Synthetics) | 15:00-19:00 (XAUUSD / EURUSD)")
+        st.caption("Recommended EAT Spike Window: 17:00-23:00")
 
         if st.button("Apply Symbol / Schedule Settings", use_container_width=True):
             try:
@@ -284,7 +288,7 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Failed: {exc}")
 
-    with st.popover("🛡️ Auto Execution & SL / TP Rules", use_container_width=True):
+    with st.popover("🛡️ Auto Spike & SL / TP Rules", use_container_width=True):
         st.session_state["cfg_auto_mode"] = st.toggle(
             "Auto Spike Execution",
             value=st.session_state["cfg_auto_mode"],
@@ -309,20 +313,20 @@ with st.sidebar:
         st.session_state["cfg_use_rec_lot"] = st.toggle(
             "Allow Recommended Lot (Capital Tiers)",
             value=st.session_state["cfg_use_rec_lot"],
-            help="ON: uses capital-tier recommended lot per symbol group. OFF: uses your manual Base Lot above.",
+            help="ON: uses capital-tier recommended lot per Boom/Crash group. OFF: uses your manual Base Lot above.",
         )
 
         st.divider()
         st.session_state["cfg_use_rec_sl_tp"] = st.toggle(
             "Allow Recommended SL / TP (Bot ATR)",
             value=st.session_state["cfg_use_rec_sl_tp"],
-            help="ON: bot applies its recommended SL & TP per entry. OFF: uses your manual SL & TP settings below.",
+            help="ON: bot applies its recommended SL & TP per spike entry. OFF: uses your manual SL & TP settings below.",
         )
 
         st.session_state["cfg_trail_sl_on"] = st.toggle(
             "Moving / Trailing Profit-Lock SL",
             value=st.session_state["cfg_trail_sl_on"],
-            help="Ratchets up a locked profit floor as price moves favorably so gains are protected if TP is not reached.",
+            help="Ratchets up a locked profit floor as a spike moves favorably so gains are protected.",
         )
         t1, t2 = st.columns(2)
         with t1:
@@ -344,11 +348,11 @@ with st.sidebar:
 
         st.divider()
         st.session_state["cfg_std_sl_on"] = st.toggle(
-            "0.20 Group SL (1000 / 500)",
+            "0.20 Group SL (Boom/Crash 1000 & 500)",
             value=st.session_state["cfg_std_sl_on"],
         )
         st.session_state["cfg_std_sl_usd"] = st.number_input(
-            "0.20 SL Amount ($)",
+            "1000/500 SL Amount ($)",
             min_value=0.10,
             max_value=500.0,
             value=float(st.session_state["cfg_std_sl_usd"]),
@@ -356,11 +360,11 @@ with st.sidebar:
         )
 
         st.session_state["cfg_alt_sl_on"] = st.toggle(
-            "Min-Lot Group SL (300 / Others)",
+            "Min-Lot Group SL (Boom/Crash 300)",
             value=st.session_state["cfg_alt_sl_on"],
         )
         st.session_state["cfg_alt_sl_usd"] = st.number_input(
-            "Min-Lot SL Amount ($)",
+            "300 Series SL Amount ($)",
             min_value=0.10,
             max_value=500.0,
             value=float(st.session_state["cfg_alt_sl_usd"]),
@@ -396,11 +400,12 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Failed: {exc}")
 
-    with st.popover("🎯 Quick Order / Emergency Close", use_container_width=True):
-        order_sym = st.selectbox("Symbol", options=ALL_SYMBOLS, index=0)
-        order_side = st.radio("Direction", ["BUY", "SELL"], horizontal=True)
+    with st.popover("🎯 Quick Spike Order / Emergency Close", use_container_width=True):
+        order_sym = st.selectbox("Boom / Crash Pair", options=ALL_BOOM_CRASH, index=0)
+        default_side_idx = 0 if "BOOM" in order_sym.upper() else 1
+        order_side = st.radio("Direction (BUY Boom / SELL Crash)", ["BUY", "SELL"], index=default_side_idx, horizontal=True)
         order_lot = st.number_input("Order Lot", min_value=0.01, max_value=10.0, value=float(st.session_state["cfg_lot"]), step=0.01)
-        if st.button("🚀 Place Manual Order", use_container_width=True):
+        if st.button("🚀 Place Manual Spike Order", use_container_width=True):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/trade",
@@ -467,7 +472,6 @@ live_std_sl = payload.get("std_sl_enabled", st.session_state["cfg_std_sl_on"]) i
 live_alt_sl = payload.get("alt_sl_enabled", st.session_state["cfg_alt_sl_on"]) if payload else st.session_state["cfg_alt_sl_on"]
 live_tp = payload.get("manual_tp_enabled", st.session_state["cfg_tp_on"]) if payload else st.session_state["cfg_tp_on"]
 
-# Dynamic mood palette: vibrant emerald/amber when Auto Spike is live, crisp cyan/slate on standby
 hero_grad = (
     "linear-gradient(120deg, #064e3b 0%, #0f766e 52%, #b45309 100%)"
     if live_auto
@@ -533,9 +537,9 @@ st.markdown(
     }}
     </style>
     <div class="hero-banner">
-        <div class="hero-title">⚡ Malika Synthetic Edge</div>
+        <div class="hero-title">⚡ Malika Boom & Crash Spike Edge</div>
         <div class="hero-sub">
-            {"AUTO ENGINE LIVE — Scanning entries, scaling tiers & locking profits dynamically" if live_auto else "STANDBY COMMAND DECK — Telemetry & protection guards ready"}
+            {"SPIKE ENGINE LIVE — Dedicated Boom (BUY) & Crash (SELL) spike hunter active" if live_auto else "SPIKE ENGINE STANDBY — Dedicated Boom & Crash telemetry ready"}
         </div>
     </div>
     """,
@@ -547,13 +551,13 @@ sess_detail = f"{live_sess_label} {'ACTIVE' if live_sess_active else 'PAUSED'}"
 pills_markup = (
     '<div class="status-strip">'
     + pill_html("Auto Spike", bool(live_auto), st.session_state["cfg_timeframe"], accent="amber")
-    + pill_html("Timetable", bool(live_sched), st.session_state.get("bridge_today_name", ""), accent="emerald")
+    + pill_html("Rotation", bool(live_sched), st.session_state.get("bridge_today_name", ""), accent="emerald")
     + pill_html("Session", bool(live_sess), sess_detail, accent="emerald")
     + pill_html("Rec Lot", bool(live_rec_lot), "Capital Tier", accent="emerald")
     + pill_html("Rec SL/TP", bool(live_rec_sl_tp), "Bot ATR", accent="emerald")
     + pill_html("Moving SL", bool(live_trail_sl), f"Start ${st.session_state['cfg_trail_start_usd']:.2f}", accent="amber")
-    + pill_html("0.20 Group SL", bool(live_std_sl), f"${st.session_state['cfg_std_sl_usd']:.2f}", accent="emerald")
-    + pill_html("Min-Lot SL", bool(live_alt_sl), f"${st.session_state['cfg_alt_sl_usd']:.2f}", accent="emerald")
+    + pill_html("1000/500 SL", bool(live_std_sl), f"${st.session_state['cfg_std_sl_usd']:.2f}", accent="emerald")
+    + pill_html("300 Series SL", bool(live_alt_sl), f"${st.session_state['cfg_alt_sl_usd']:.2f}", accent="emerald")
     + pill_html("Manual TP", bool(live_tp), f"${st.session_state['cfg_tp_usd']:.2f}", accent="emerald")
     + f'<span class="pill-off">📌 Active: {", ".join(resolved_syms)}</span>'
     + "</div>"
@@ -587,7 +591,7 @@ if payload:
         m1, m2, m3 = st.columns(3)
         m1.metric("Balance ($)", f"{payload.get('balance', 0.0):.2f}")
         m2.metric("Equity ($)", f"{payload.get('equity', 0.0):.2f}")
-        m3.metric("Open Bot Trades", payload.get("active_bot_trades_count", 0))
+        m3.metric("Open Spike Trades", payload.get("active_bot_trades_count", 0))
 
         if payload.get("exit_warnings"):
             for w in payload["exit_warnings"]:
@@ -603,7 +607,8 @@ if payload:
                 rows = [
                     {
                         "Symbol": sym,
-                        "Action": info.get("signal_action"),
+                        "Bias": info.get("side"),
+                        "Signal": info.get("signal_action"),
                         "Confidence": info.get("confidence"),
                         "Direction": info.get("direction"),
                         "RSI": info.get("rsi"),
@@ -617,7 +622,7 @@ if payload:
                 ]
                 st.dataframe(rows, use_container_width=True)
             else:
-                st.caption("Click Sync Live Account & Spike Telemetry to load symbol intelligence.")
+                st.caption("Click Sync Live Account & Spike Telemetry to load Boom & Crash intelligence.")
 
         with tab_trades:
             open_trades = payload.get("open_trades", [])
@@ -657,16 +662,20 @@ if payload:
                     df_j = df_j.drop(columns=drop_cols)
                 df_j["Profit_Num"] = pd.to_numeric(df_j.get("Profit_USD", 0.0), errors="coerce").fillna(0.0)
                 df_j = df_j.sort_values(by="Time", ascending=False).reset_index(drop=True)
+                today_prefix = datetime.now().strftime("%Y-%m-%d")
+                todays_pl = df_j.loc[df_j["Time"].astype(str).str.startswith(today_prefix), "Profit_Num"].sum()
                 clean_export_df = df_j.drop(columns=["Profit_Num"])
 
                 l1, l2 = st.columns([3, 1])
                 with l1:
-                    st.caption(f"Logged Deals: {len(df_j)} | Recorded Journal P/L: ${df_j['Profit_Num'].sum():+.2f}")
+                    st.caption(
+                        f"Logged Deals: {len(df_j)} | Today's P/L ({today_prefix}): ${todays_pl:+.2f} | All-Time Journal P/L: ${df_j['Profit_Num'].sum():+.2f}"
+                    )
                 with l2:
                     st.download_button(
                         label="⬇️ Download Ledger CSV",
                         data=clean_export_df.to_csv(index=False).encode("utf-8"),
-                        file_name=f"malika_trade_ledger_{datetime.now().strftime('%Y-%m-%d')}.csv",
+                        file_name=f"malika_boom_crash_ledger_{today_prefix}.csv",
                         mime="text/csv",
                         use_container_width=True,
                     )
