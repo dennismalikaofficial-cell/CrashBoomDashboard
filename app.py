@@ -46,7 +46,7 @@ for k, v in {
     "cfg_use_session": False,
     "cfg_sess_start": 16,
     "cfg_sess_end": 23,
-    "cfg_use_rec_sl_tp": False,
+    "cfg_use_rec_sl_tp": True,
     "cfg_use_rec_lot": False,
     "cfg_trail_sl_on": False,
     "cfg_trail_start_usd": 0.60,
@@ -56,11 +56,11 @@ for k, v in {
     "cfg_timeframe": "M1",
     "cfg_lot": 0.20,
     "cfg_std_sl_on": False,
-    "cfg_std_sl_usd": 2.00,
+    "cfg_std_sl_pts": 500.0,
     "cfg_alt_sl_on": False,
-    "cfg_alt_sl_usd": 5.00,
+    "cfg_alt_sl_pts": 800.0,
     "cfg_tp_on": False,
-    "cfg_tp_usd": 0.50,
+    "cfg_tp_pts": 300.0,
 }.items():
     if k not in st.session_state:
         st.session_state[k] = v
@@ -103,16 +103,16 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         st.session_state["cfg_max_syms"] = max(1, min(int(payload["max_concurrent_symbols"]), 4))
     if "std_sl_enabled" in payload:
         st.session_state["cfg_std_sl_on"] = bool(payload["std_sl_enabled"])
-    if "std_sl_dollars" in payload:
-        st.session_state["cfg_std_sl_usd"] = float(payload["std_sl_dollars"])
+    if "std_sl_points" in payload:
+        st.session_state["cfg_std_sl_pts"] = float(payload["std_sl_points"])
     if "alt_sl_enabled" in payload:
         st.session_state["cfg_alt_sl_on"] = bool(payload["alt_sl_enabled"])
-    if "alt_sl_dollars" in payload:
-        st.session_state["cfg_alt_sl_usd"] = float(payload["alt_sl_dollars"])
+    if "alt_sl_points" in payload:
+        st.session_state["cfg_alt_sl_pts"] = float(payload["alt_sl_points"])
     if "manual_tp_enabled" in payload:
         st.session_state["cfg_tp_on"] = bool(payload["manual_tp_enabled"])
-    if "tp_dollars" in payload:
-        st.session_state["cfg_tp_usd"] = float(payload["tp_dollars"])
+    if "tp_points" in payload:
+        st.session_state["cfg_tp_pts"] = float(payload["tp_points"])
     if payload.get("timeframe"):
         st.session_state["cfg_timeframe"] = payload["timeframe"]
     if "lot" in payload:
@@ -169,11 +169,11 @@ def push_mode_settings(bridge_url: str, bridge_secret: str, active_symbols: list
             "trail_step_dollars": float(st.session_state["cfg_trail_step_usd"]),
             "max_concurrent_symbols": int(st.session_state["cfg_max_syms"]),
             "std_sl_enabled": bool(st.session_state["cfg_std_sl_on"]),
-            "std_sl_dollars": float(st.session_state["cfg_std_sl_usd"]),
+            "std_sl_points": float(st.session_state["cfg_std_sl_pts"]),
             "alt_sl_enabled": bool(st.session_state["cfg_alt_sl_on"]),
-            "alt_sl_dollars": float(st.session_state["cfg_alt_sl_usd"]),
+            "alt_sl_points": float(st.session_state["cfg_alt_sl_pts"]),
             "manual_tp_enabled": bool(st.session_state["cfg_tp_on"]),
-            "tp_dollars": float(st.session_state["cfg_tp_usd"]),
+            "tp_points": float(st.session_state["cfg_tp_pts"]),
             "symbols": clean_bc_list(active_symbols),
             "timeframe": st.session_state["cfg_timeframe"],
             "lot": float(st.session_state["cfg_lot"]),
@@ -288,7 +288,7 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Failed: {exc}")
 
-    with st.popover("🛡️ Auto Spike & SL / TP Rules", use_container_width=True):
+    with st.popover("🛡️ Auto Spike & Action-Price SL / TP", use_container_width=True):
         st.session_state["cfg_auto_mode"] = st.toggle(
             "Auto Spike Execution",
             value=st.session_state["cfg_auto_mode"],
@@ -318,9 +318,9 @@ with st.sidebar:
 
         st.divider()
         st.session_state["cfg_use_rec_sl_tp"] = st.toggle(
-            "Allow Recommended SL / TP (Bot ATR)",
+            "Allow Recommended SL / TP (Action-Price ATR)",
             value=st.session_state["cfg_use_rec_sl_tp"],
-            help="ON: bot applies its recommended SL & TP per spike entry. OFF: uses your manual SL & TP settings below.",
+            help="ON: anchors SL & TP directly to the entry action price using ATR price levels. OFF: uses your Action-Price Points below.",
         )
 
         st.session_state["cfg_trail_sl_on"] = st.toggle(
@@ -348,40 +348,40 @@ with st.sidebar:
 
         st.divider()
         st.session_state["cfg_std_sl_on"] = st.toggle(
-            "0.20 Group SL (Boom/Crash 1000 & 500)",
+            "1000/500 Action-Price SL (Points)",
             value=st.session_state["cfg_std_sl_on"],
         )
-        st.session_state["cfg_std_sl_usd"] = st.number_input(
-            "1000/500 SL Amount ($)",
-            min_value=0.10,
-            max_value=500.0,
-            value=float(st.session_state["cfg_std_sl_usd"]),
-            step=0.25,
+        st.session_state["cfg_std_sl_pts"] = st.number_input(
+            "1000/500 SL Distance (Points from Action Px)",
+            min_value=20.0,
+            max_value=50000.0,
+            value=float(st.session_state["cfg_std_sl_pts"]),
+            step=25.0,
         )
 
         st.session_state["cfg_alt_sl_on"] = st.toggle(
-            "Min-Lot Group SL (Boom/Crash 300)",
+            "300 Series Action-Price SL (Points)",
             value=st.session_state["cfg_alt_sl_on"],
         )
-        st.session_state["cfg_alt_sl_usd"] = st.number_input(
-            "300 Series SL Amount ($)",
-            min_value=0.10,
-            max_value=500.0,
-            value=float(st.session_state["cfg_alt_sl_usd"]),
-            step=0.25,
+        st.session_state["cfg_alt_sl_pts"] = st.number_input(
+            "300 Series SL Distance (Points from Action Px)",
+            min_value=20.0,
+            max_value=50000.0,
+            value=float(st.session_state["cfg_alt_sl_pts"]),
+            step=25.0,
         )
 
         st.divider()
         st.session_state["cfg_tp_on"] = st.toggle(
-            "Manual Take-Profit (TP)",
+            "Manual Action-Price TP (Points)",
             value=st.session_state["cfg_tp_on"],
         )
-        st.session_state["cfg_tp_usd"] = st.number_input(
-            "TP Target ($)",
-            min_value=0.10,
-            max_value=500.0,
-            value=float(st.session_state["cfg_tp_usd"]),
-            step=0.10,
+        st.session_state["cfg_tp_pts"] = st.number_input(
+            "TP Distance (Points from Action Px)",
+            min_value=20.0,
+            max_value=50000.0,
+            value=float(st.session_state["cfg_tp_pts"]),
+            step=25.0,
         )
 
         if st.button("Apply Execution & SL/TP", use_container_width=True):
@@ -417,15 +417,24 @@ with st.sidebar:
                         "use_recommended_sl_tp": bool(st.session_state["cfg_use_rec_sl_tp"]),
                         "use_recommended_lot": bool(st.session_state["cfg_use_rec_lot"]),
                         "std_sl_enabled": bool(st.session_state["cfg_std_sl_on"]),
-                        "std_sl_dollars": float(st.session_state["cfg_std_sl_usd"]),
+                        "std_sl_points": float(st.session_state["cfg_std_sl_pts"]),
                         "alt_sl_enabled": bool(st.session_state["cfg_alt_sl_on"]),
-                        "alt_sl_dollars": float(st.session_state["cfg_alt_sl_usd"]),
+                        "alt_sl_points": float(st.session_state["cfg_alt_sl_pts"]),
                         "apply_manual_tp": bool(st.session_state["cfg_tp_on"]),
-                        "tp_dollars": float(st.session_state["cfg_tp_usd"]),
+                        "tp_points": float(st.session_state["cfg_tp_pts"]),
                     },
                     timeout=req_timeout,
                 )
-                st.info(r.json().get("message", r.json().get("status")))
+                res_j = r.json()
+                st.info(res_j.get("message") or f"Filled @ {res_j.get('price')} | SL {res_j.get('sl')} | TP {res_j.get('tp')}")
+                fetch_status(
+                    bridge_url,
+                    bridge_secret,
+                    resolved_syms,
+                    st.session_state["cfg_timeframe"],
+                    st.session_state["cfg_use_schedule"],
+                    req_timeout,
+                )
             except Exception as exc:
                 st.error(f"Order error: {exc}")
 
@@ -442,7 +451,7 @@ with st.sidebar:
                 st.error(f"Close all error: {exc}")
 
     st.divider()
-    auto_refresh = st.toggle("🔄 Auto-Refresh (3s)", value=False)
+    auto_refresh = st.toggle("🔄 Auto-Refresh (3s)", value=True)
 
 
 # ===================== MAIN DYNAMIC DASHBOARD =====================
@@ -471,6 +480,7 @@ live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_s
 live_std_sl = payload.get("std_sl_enabled", st.session_state["cfg_std_sl_on"]) if payload else st.session_state["cfg_std_sl_on"]
 live_alt_sl = payload.get("alt_sl_enabled", st.session_state["cfg_alt_sl_on"]) if payload else st.session_state["cfg_alt_sl_on"]
 live_tp = payload.get("manual_tp_enabled", st.session_state["cfg_tp_on"]) if payload else st.session_state["cfg_tp_on"]
+live_active_syms = payload.get("active_symbols") if (payload and payload.get("active_symbols")) else resolved_syms
 
 hero_grad = (
     "linear-gradient(120deg, #064e3b 0%, #0f766e 52%, #b45309 100%)"
@@ -554,12 +564,12 @@ pills_markup = (
     + pill_html("Rotation", bool(live_sched), st.session_state.get("bridge_today_name", ""), accent="emerald")
     + pill_html("Session", bool(live_sess), sess_detail, accent="emerald")
     + pill_html("Rec Lot", bool(live_rec_lot), "Capital Tier", accent="emerald")
-    + pill_html("Rec SL/TP", bool(live_rec_sl_tp), "Bot ATR", accent="emerald")
+    + pill_html("ActionPx SL/TP", bool(live_rec_sl_tp), "Bot ATR", accent="emerald")
     + pill_html("Moving SL", bool(live_trail_sl), f"Start ${st.session_state['cfg_trail_start_usd']:.2f}", accent="amber")
-    + pill_html("1000/500 SL", bool(live_std_sl), f"${st.session_state['cfg_std_sl_usd']:.2f}", accent="emerald")
-    + pill_html("300 Series SL", bool(live_alt_sl), f"${st.session_state['cfg_alt_sl_usd']:.2f}", accent="emerald")
-    + pill_html("Manual TP", bool(live_tp), f"${st.session_state['cfg_tp_usd']:.2f}", accent="emerald")
-    + f'<span class="pill-off">📌 Active: {", ".join(resolved_syms)}</span>'
+    + pill_html("1000/500 SL", bool(live_std_sl), f"{int(st.session_state['cfg_std_sl_pts'])} pts", accent="emerald")
+    + pill_html("300 Series SL", bool(live_alt_sl), f"{int(st.session_state['cfg_alt_sl_pts'])} pts", accent="emerald")
+    + pill_html("Manual TP", bool(live_tp), f"{int(st.session_state['cfg_tp_pts'])} pts", accent="emerald")
+    + f'<span class="pill-off">📌 Active: {", ".join(live_active_syms)}</span>'
     + "</div>"
 )
 st.markdown(pills_markup, unsafe_allow_html=True)
@@ -588,17 +598,27 @@ if payload:
     if payload.get("status") != "connected":
         st.warning(payload.get("message", "Bridge not connected to MT5"))
     else:
+        open_trades = payload.get("open_trades", [])
         m1, m2, m3 = st.columns(3)
         m1.metric("Balance ($)", f"{payload.get('balance', 0.0):.2f}")
         m2.metric("Equity ($)", f"{payload.get('equity', 0.0):.2f}")
-        m3.metric("Open Spike Trades", payload.get("active_bot_trades_count", 0))
+        m3.metric("Open MT5 Trades", len(open_trades))
+
+        # Always surface active MT5 trades right on the main screen so open pairs are never hidden
+        if open_trades:
+            active_pair_labels = [
+                f"{t['Symbol']} ({t['Type']} {t['Lot']} @ {t['Action Px']} | P/L: ${t['P/L ($)']})"
+                for t in open_trades
+            ]
+            st.success("🟢 **LIVE ON MT5:** " + "  •  ".join(active_pair_labels))
+            st.dataframe(open_trades, use_container_width=True)
 
         if payload.get("exit_warnings"):
             for w in payload["exit_warnings"]:
                 st.warning(w.get("message"))
 
         tab_live, tab_trades, tab_ledger, tab_logs = st.tabs(
-            ["📡 Spike Telemetry", "📈 Open Positions", "📒 Trade Ledger", "🧾 Signal Log"]
+            ["📡 Spike Telemetry", "📈 Open Positions & Close", "📒 Trade Ledger", "🧾 Signal Log"]
         )
 
         with tab_live:
@@ -608,12 +628,12 @@ if payload:
                     {
                         "Symbol": sym,
                         "Bias": info.get("side"),
-                        "Signal": info.get("signal_action"),
+                        "State / Signal": info.get("signal_action"),
                         "Confidence": info.get("confidence"),
-                        "Direction": info.get("direction"),
+                        "Action Px": info.get("rec_entry"),
+                        "Rec SL Px": f"{info.get('rec_sl_price')} ({info.get('rec_sl_points', 0)} pts)",
+                        "Rec TP Px": f"{info.get('rec_tp_price')} ({info.get('rec_tp_points', 0)} pts)",
                         "RSI": info.get("rsi"),
-                        "Rec SL": f"{info.get('rec_sl_price')} (~${info.get('rec_sl_usd', 0.0):.2f})",
-                        "Rec TP": f"{info.get('rec_tp_price')} (~${info.get('rec_tp_usd', 0.0):.2f})",
                         "Environment": info.get("spike_environment"),
                         "Rec Lot": f"{info.get('rec_lot')} ({info.get('lot_tier', '')})",
                         "Lot": info.get("effective_lot"),
@@ -625,7 +645,6 @@ if payload:
                 st.caption("Click Sync Live Account & Spike Telemetry to load Boom & Crash intelligence.")
 
         with tab_trades:
-            open_trades = payload.get("open_trades", [])
             if open_trades:
                 st.dataframe(open_trades, use_container_width=True)
                 tickets = [int(t["Ticket"]) for t in open_trades if "Ticket" in t]
