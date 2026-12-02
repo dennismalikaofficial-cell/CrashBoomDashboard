@@ -49,6 +49,7 @@ for k, v in {
     "cfg_htf_primary": "H1",
     "cfg_htf_confirm_h4_d1": True,
     "cfg_m1_pullback_filter": True,
+    "cfg_min_spike_score": 62,
     "cfg_cooldown_bars": 5,
     "cfg_h1_sl_tp_on": True,
     "cfg_h1_sl_mult": 1.2,
@@ -98,6 +99,8 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         st.session_state["cfg_pick_count"] = max(1, min(int(payload["auto_pick_count"]), 2))
     if payload.get("htf_primary") in ("H1", "H4", "D1"):
         st.session_state["cfg_htf_primary"] = payload["htf_primary"]
+    if "min_spike_score" in payload:
+        st.session_state["cfg_min_spike_score"] = max(45, min(int(payload["min_spike_score"]), 95))
     if "cooldown_bars" in payload:
         st.session_state["cfg_cooldown_bars"] = max(0, min(int(payload["cooldown_bars"]), 60))
     if "h1_sl_atr_mult" in payload:
@@ -146,7 +149,13 @@ def fetch_status(
     return payload
 
 
-def push_mode_settings(bridge_url: str, bridge_secret: str, active_symbols: list[str], timeout: int):
+def push_mode_settings(
+    bridge_url: str,
+    bridge_secret: str,
+    active_symbols: list[str],
+    timeout: int,
+    force_repick: bool = False,
+):
     r = requests.post(
         f"{bridge_url.rstrip('/')}/set_mode",
         json={
@@ -156,12 +165,14 @@ def push_mode_settings(bridge_url: str, bridge_secret: str, active_symbols: list
             "trend_only_pick": bool(st.session_state["cfg_trend_only_pick"]),
             "auto_pick_cadence": st.session_state["cfg_pick_cadence"],
             "auto_pick_count": int(st.session_state["cfg_pick_count"]),
+            "force_repick": bool(force_repick),
             "use_daily_schedule": bool(st.session_state["cfg_use_schedule"]),
             "use_session_window": False,
             "htf_trend_enabled": bool(st.session_state["cfg_htf_trend_on"]),
             "htf_primary": st.session_state["cfg_htf_primary"],
             "htf_confirm_h4_d1": bool(st.session_state["cfg_htf_confirm_h4_d1"]),
             "m1_pullback_filter": bool(st.session_state["cfg_m1_pullback_filter"]),
+            "min_spike_score": int(st.session_state["cfg_min_spike_score"]),
             "cooldown_bars": int(st.session_state["cfg_cooldown_bars"]),
             "h1_sl_tp_enabled": bool(st.session_state["cfg_h1_sl_tp_on"]),
             "h1_sl_atr_mult": float(st.session_state["cfg_h1_sl_mult"]),
@@ -219,7 +230,9 @@ with st.sidebar:
     if auto_spike_val != bool(st.session_state["cfg_auto_mode"]):
         st.session_state["cfg_auto_mode"] = auto_spike_val
         try:
-            push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+            push_mode_settings(
+                bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
+            )
             fetch_status(
                 bridge_url,
                 bridge_secret,
@@ -270,9 +283,11 @@ with st.sidebar:
             )
             st.session_state["cfg_symbols"] = clean_bc_list(picked)
 
-        if st.button("Apply Rotation & Trending Filter", use_container_width=True):
+        if st.button("Apply & Re-Pick Now", use_container_width=True):
             try:
-                push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                push_mode_settings(
+                    bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
+                )
                 fetch_status(
                     bridge_url,
                     bridge_secret,
@@ -281,7 +296,7 @@ with st.sidebar:
                     req_timeout,
                     force_hydrate=True,
                 )
-                st.success("Rotation & trending settings synced")
+                st.success("Top trending pairs re-ranked & synced")
             except Exception as exc:
                 st.error(f"Failed: {exc}")
 
@@ -298,6 +313,13 @@ with st.sidebar:
         )
         st.session_state["cfg_m1_pullback_filter"] = st.toggle(
             "M1 Pullback / Rejection Filter", value=st.session_state["cfg_m1_pullback_filter"]
+        )
+        st.session_state["cfg_min_spike_score"] = st.slider(
+            "Min Entry Score (Lower = More Entries)",
+            min_value=50,
+            max_value=90,
+            value=int(st.session_state["cfg_min_spike_score"]),
+            step=2,
         )
         st.session_state["cfg_cooldown_bars"] = st.slider(
             "Cooldown (M1 Bars)", min_value=0, max_value=30, value=int(st.session_state["cfg_cooldown_bars"])
@@ -349,7 +371,9 @@ with st.sidebar:
 
         if st.button("Apply Strategy Settings", use_container_width=True):
             try:
-                push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                push_mode_settings(
+                    bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
+                )
                 fetch_status(
                     bridge_url,
                     bridge_secret,
@@ -417,6 +441,7 @@ def render_live_dashboard():
     live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"]) if payload else st.session_state["cfg_use_schedule"]
     live_htf_on = payload.get("htf_trend_enabled", st.session_state["cfg_htf_trend_on"]) if payload else st.session_state["cfg_htf_trend_on"]
     live_htf_pri = payload.get("htf_primary", st.session_state["cfg_htf_primary"]) if payload else st.session_state["cfg_htf_primary"]
+    live_min_sc = payload.get("min_spike_score", st.session_state["cfg_min_spike_score"]) if payload else st.session_state["cfg_min_spike_score"]
     live_h1_sl_tp = payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"]) if payload else st.session_state["cfg_h1_sl_tp_on"]
     live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"]) if payload else st.session_state["cfg_trail_sl_on"]
     live_active_syms = payload.get("active_symbols") if (payload and payload.get("active_symbols")) else st.session_state["cfg_symbols"]
@@ -468,7 +493,7 @@ def render_live_dashboard():
     sync_label = st.session_state.get("last_sync_time") or datetime.now().strftime("%H:%M:%S")
     pills_markup = (
         '<div class="status-strip">'
-        + pill_html("Auto Spike", bool(live_auto), "M1", accent="amber")
+        + pill_html("Auto Spike", bool(live_auto), f"Min {live_min_sc}", accent="amber")
         + pill_html("Top Trending", bool(live_pick), f"Top {st.session_state['cfg_pick_count']}", accent="amber")
         + pill_html("Rotation", bool(live_rot), datetime.now().strftime("%a"), accent="emerald")
         + pill_html("HTF Trend", bool(live_htf_on), live_htf_pri, accent="emerald")
@@ -482,14 +507,16 @@ def render_live_dashboard():
 
     c_sync, c_ref = st.columns([2, 1])
     with c_sync:
-        sync_now = st.button("📡 Sync Now (Force Re-Scan & State)", use_container_width=True)
+        sync_now = st.button("📡 Sync Now (Force Re-Scan & Pick Top Trending)", use_container_width=True)
     with c_ref:
         refresh_now = st.button("🔄 Refresh Now", use_container_width=True)
 
     if sync_now or refresh_now:
         try:
             if sync_now:
-                push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                push_mode_settings(
+                    bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
+                )
             fetch_status(
                 bridge_url,
                 bridge_secret,
@@ -509,8 +536,15 @@ def render_live_dashboard():
         m2.metric("Equity ($)", f"{payload.get('equity', 0.0):.2f}")
         m3.metric("Open MT5 Trades", len(open_trades))
 
+        if open_trades:
+            open_summary = [
+                f"{t['Symbol']} [{t.get('Source', 'MT5')}] ({t['Type']} {t['Lot']} @ {t['Action Px']} | P/L: ${t['P/L ($)']})"
+                for t in open_trades
+            ]
+            st.success("🟢 **OPEN ON MT5:** " + "  •  ".join(open_summary))
+
         tab_live, tab_trades, tab_ledger, tab_logs = st.tabs(
-            ["📡 Spike Telemetry", "📈 Open Positions & Close", "📒 Trade Ledger", "🧾 Signal Log"]
+            ["📡 Spike Telemetry", "📈 Open MT5 Pairs & Close", "📒 Trade Ledger", "🧾 Signal Log"]
         )
 
         with tab_live:
@@ -544,10 +578,10 @@ def render_live_dashboard():
                 tickets = [int(t["Ticket"]) for t in open_trades if "Ticket" in t]
                 q1, q2 = st.columns([2, 1])
                 with q1:
-                    selected_ticket = st.selectbox("Ticket to Close", options=tickets)
+                    selected_ticket = st.selectbox("Ticket to Close (Any Open MT5 Position)", options=tickets)
                 with q2:
                     st.write("")
-                    if st.button("❌ Quit Selected Trade", use_container_width=True):
+                    if st.button("❌ Close Selected MT5 Position", use_container_width=True):
                         r = requests.post(
                             f"{bridge_url.rstrip('/')}/close_ticket",
                             json={"secret": bridge_secret, "ticket": int(selected_ticket)},
@@ -555,7 +589,7 @@ def render_live_dashboard():
                         )
                         st.info(r.json().get("message", r.json().get("status")))
             else:
-                st.caption("No open trades right now.")
+                st.caption("No open positions in MT5 right now.")
 
         with tab_ledger:
             ledger = payload.get("trade_ledger", [])
