@@ -1,5 +1,4 @@
 from datetime import datetime
-import time
 import pandas as pd
 import requests
 import streamlit as st
@@ -49,6 +48,17 @@ for k, v in {
     "cfg_use_session": False,
     "cfg_sess_start": 16,
     "cfg_sess_end": 23,
+    # HTF Trend -> M1 Entry -> H1 SL/TP defaults
+    "cfg_htf_trend_on": True,
+    "cfg_htf_primary": "H1",
+    "cfg_htf_confirm_h4_d1": True,
+    "cfg_m1_entry_tf": "M1",
+    "cfg_m1_pullback_filter": True,
+    "cfg_cooldown_bars": 5,
+    "cfg_h1_sl_tp_on": True,
+    "cfg_h1_sl_mult": 1.2,
+    "cfg_h1_tp_rr": 2.0,
+    # Existing SL/TP & execution defaults
     "cfg_use_rec_sl_tp": True,
     "cfg_use_rec_lot": False,
     "cfg_trail_sl_on": True,
@@ -82,51 +92,63 @@ def hydrate_from_payload(payload: dict, force: bool = False):
     if st.session_state.get("cfg_hydrated") and not force:
         return
 
-    if "auto_mode" in payload:
-        st.session_state["cfg_auto_mode"] = bool(payload["auto_mode"])
-    if "auto_pick_enabled" in payload:
-        st.session_state["cfg_auto_pick"] = bool(payload["auto_pick_enabled"])
+    bool_map = {
+        "auto_mode": "cfg_auto_mode",
+        "auto_pick_enabled": "cfg_auto_pick",
+        "use_daily_schedule": "cfg_use_schedule",
+        "use_session_window": "cfg_use_session",
+        "htf_trend_enabled": "cfg_htf_trend_on",
+        "htf_confirm_h4_d1": "cfg_htf_confirm_h4_d1",
+        "m1_pullback_filter": "cfg_m1_pullback_filter",
+        "h1_sl_tp_enabled": "cfg_h1_sl_tp_on",
+        "use_recommended_sl_tp": "cfg_use_rec_sl_tp",
+        "use_recommended_lot": "cfg_use_rec_lot",
+        "trailing_sl_enabled": "cfg_trail_sl_on",
+        "std_sl_enabled": "cfg_std_sl_on",
+        "alt_sl_enabled": "cfg_alt_sl_on",
+        "manual_tp_enabled": "cfg_tp_on",
+    }
+    for p_key, s_key in bool_map.items():
+        if p_key in payload:
+            st.session_state[s_key] = bool(payload[p_key])
+
     if payload.get("auto_pick_cadence") in ("MINUTE", "HOURLY", "DAILY"):
         st.session_state["cfg_pick_cadence"] = payload["auto_pick_cadence"]
     if "auto_pick_count" in payload:
         st.session_state["cfg_pick_count"] = max(1, min(int(payload["auto_pick_count"]), 2))
-    if "use_daily_schedule" in payload:
-        st.session_state["cfg_use_schedule"] = bool(payload["use_daily_schedule"])
-    if "use_session_window" in payload:
-        st.session_state["cfg_use_session"] = bool(payload["use_session_window"])
     if "session_start_hour" in payload:
         st.session_state["cfg_sess_start"] = int(payload["session_start_hour"])
     if "session_end_hour" in payload:
         st.session_state["cfg_sess_end"] = int(payload["session_end_hour"])
-    if "use_recommended_sl_tp" in payload:
-        st.session_state["cfg_use_rec_sl_tp"] = bool(payload["use_recommended_sl_tp"])
-    if "use_recommended_lot" in payload:
-        st.session_state["cfg_use_rec_lot"] = bool(payload["use_recommended_lot"])
-    if "trailing_sl_enabled" in payload:
-        st.session_state["cfg_trail_sl_on"] = bool(payload["trailing_sl_enabled"])
+    if payload.get("htf_primary") in ("H1", "H4", "D1"):
+        st.session_state["cfg_htf_primary"] = payload["htf_primary"]
+    if "cooldown_bars" in payload:
+        st.session_state["cfg_cooldown_bars"] = max(0, min(int(payload["cooldown_bars"]), 60))
+    if "h1_sl_atr_mult" in payload:
+        st.session_state["cfg_h1_sl_mult"] = float(payload["h1_sl_atr_mult"])
+    if "h1_tp_rr" in payload:
+        st.session_state["cfg_h1_tp_rr"] = float(payload["h1_tp_rr"])
     if "trail_start_dollars" in payload:
         st.session_state["cfg_trail_start_usd"] = float(payload["trail_start_dollars"])
     if "trail_step_dollars" in payload:
         st.session_state["cfg_trail_step_usd"] = float(payload["trail_step_dollars"])
     if "max_concurrent_symbols" in payload:
         st.session_state["cfg_max_syms"] = max(1, min(int(payload["max_concurrent_symbols"]), 4))
-    if "std_sl_enabled" in payload:
-        st.session_state["cfg_std_sl_on"] = bool(payload["std_sl_enabled"])
     if "std_sl_points" in payload:
         st.session_state["cfg_std_sl_pts"] = float(payload["std_sl_points"])
-    if "alt_sl_enabled" in payload:
-        st.session_state["cfg_alt_sl_on"] = bool(payload["alt_sl_enabled"])
     if "alt_sl_points" in payload:
         st.session_state["cfg_alt_sl_pts"] = float(payload["alt_sl_points"])
-    if "manual_tp_enabled" in payload:
-        st.session_state["cfg_tp_on"] = bool(payload["manual_tp_enabled"])
     if "tp_points" in payload:
         st.session_state["cfg_tp_pts"] = float(payload["tp_points"])
     if payload.get("timeframe"):
         st.session_state["cfg_timeframe"] = payload["timeframe"]
     if "lot" in payload:
         st.session_state["cfg_lot"] = float(payload["lot"])
-    if payload.get("active_symbols") and not st.session_state.get("cfg_auto_pick") and not st.session_state.get("cfg_use_schedule"):
+    if (
+        payload.get("active_symbols")
+        and not st.session_state.get("cfg_auto_pick")
+        and not st.session_state.get("cfg_use_schedule")
+    ):
         st.session_state["cfg_symbols"] = clean_bc_list(payload["active_symbols"])
 
     st.session_state["cfg_hydrated"] = True
@@ -174,6 +196,15 @@ def push_mode_settings(bridge_url: str, bridge_secret: str, active_symbols: list
             "use_session_window": bool(st.session_state["cfg_use_session"]),
             "session_start_hour": int(st.session_state["cfg_sess_start"]),
             "session_end_hour": int(st.session_state["cfg_sess_end"]),
+            "htf_trend_enabled": bool(st.session_state["cfg_htf_trend_on"]),
+            "htf_primary": st.session_state["cfg_htf_primary"],
+            "htf_confirm_h4_d1": bool(st.session_state["cfg_htf_confirm_h4_d1"]),
+            "m1_entry_tf": st.session_state["cfg_m1_entry_tf"],
+            "m1_pullback_filter": bool(st.session_state["cfg_m1_pullback_filter"]),
+            "cooldown_bars": int(st.session_state["cfg_cooldown_bars"]),
+            "h1_sl_tp_enabled": bool(st.session_state["cfg_h1_sl_tp_on"]),
+            "h1_sl_atr_mult": float(st.session_state["cfg_h1_sl_mult"]),
+            "h1_tp_rr": float(st.session_state["cfg_h1_tp_rr"]),
             "use_recommended_sl_tp": bool(st.session_state["cfg_use_rec_sl_tp"]),
             "use_recommended_lot": bool(st.session_state["cfg_use_rec_lot"]),
             "trailing_sl_enabled": bool(st.session_state["cfg_trail_sl_on"]),
@@ -267,7 +298,9 @@ with st.sidebar:
             or FALLBACK_WEEKLY_SCHEDULE.get(today_name, ALL_BOOM_CRASH[:2])
         )
         if st.session_state["cfg_auto_pick"]:
-            st.info(f"Auto-Scanner picks **Top {st.session_state['cfg_pick_count']}** on **{st.session_state['cfg_pick_cadence']}** cadence.")
+            st.info(
+                f"Auto-Scanner picks **Top {st.session_state['cfg_pick_count']}** on **{st.session_state['cfg_pick_cadence']}** cadence."
+            )
             resolved_syms = clean_bc_list(st.session_state["cfg_symbols"])[: int(st.session_state["cfg_pick_count"])]
         elif st.session_state["cfg_use_schedule"]:
             st.info(f"**{today_name}:** {', '.join(todays_focus)}")
@@ -321,6 +354,75 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Failed: {exc}")
 
+    with st.popover("🧭 HTF Trend (H1/H4/D1) → M1 Entry", use_container_width=True):
+        st.session_state["cfg_htf_trend_on"] = st.toggle(
+            "Require Higher-TF Trend Bias",
+            value=st.session_state["cfg_htf_trend_on"],
+            help="Checks higher-timeframe trend direction before allowing M1 spike/price-action entries.",
+        )
+        htf_opts = ["H1", "H4", "D1"]
+        st.session_state["cfg_htf_primary"] = st.selectbox(
+            "Primary Trend Timeframe",
+            options=htf_opts,
+            index=htf_opts.index(st.session_state["cfg_htf_primary"]),
+        )
+        st.session_state["cfg_htf_confirm_h4_d1"] = st.toggle(
+            "Confirm With H4 / D1 Alignment",
+            value=st.session_state["cfg_htf_confirm_h4_d1"],
+            help="Avoids entering against major H4/D1 trend or key barriers.",
+        )
+        st.divider()
+        st.session_state["cfg_m1_pullback_filter"] = st.toggle(
+            "M1 Pullback / Rejection Entry Trigger",
+            value=st.session_state["cfg_m1_pullback_filter"],
+            help="Waits for a pullback/rejection on M1 aligned with HTF bias instead of chasing raw drift.",
+        )
+        st.session_state["cfg_cooldown_bars"] = st.slider(
+            "Post-Signal / Post-SL Cooldown (M1 Bars)",
+            min_value=0,
+            max_value=30,
+            value=int(st.session_state["cfg_cooldown_bars"]),
+        )
+        st.divider()
+        st.session_state["cfg_h1_sl_tp_on"] = st.toggle(
+            "Anchor SL & TP to H1 Structure",
+            value=st.session_state["cfg_h1_sl_tp_on"],
+            help="Uses H1 structure/ATR for stop-loss and target reward-to-risk once M1 entry triggers.",
+        )
+        s1, s2 = st.columns(2)
+        with s1:
+            st.session_state["cfg_h1_sl_mult"] = st.number_input(
+                "H1 SL ATR Mult",
+                min_value=0.3,
+                max_value=5.0,
+                value=float(st.session_state["cfg_h1_sl_mult"]),
+                step=0.1,
+            )
+        with s2:
+            st.session_state["cfg_h1_tp_rr"] = st.number_input(
+                "H1 Target R:R",
+                min_value=0.5,
+                max_value=10.0,
+                value=float(st.session_state["cfg_h1_tp_rr"]),
+                step=0.25,
+            )
+
+        if st.button("Apply HTF / M1 / H1 Rules", use_container_width=True):
+            try:
+                res = push_mode_settings(bridge_url, bridge_secret, resolved_syms, req_timeout)
+                fetch_status(
+                    bridge_url,
+                    bridge_secret,
+                    resolved_syms,
+                    st.session_state["cfg_timeframe"],
+                    st.session_state["cfg_use_schedule"],
+                    req_timeout,
+                    force_hydrate=True,
+                )
+                st.success(f"Applied ({res.get('status', 'ok')})")
+            except Exception as exc:
+                st.error(f"Failed: {exc}")
+
     with st.popover("🛡️ Auto Spike & Action-Price SL / TP", use_container_width=True):
         st.session_state["cfg_auto_mode"] = st.toggle(
             "Auto Spike Execution",
@@ -330,7 +432,7 @@ with st.sidebar:
         with c1:
             tf_list = ["M1", "M5", "M15", "M30", "H1"]
             st.session_state["cfg_timeframe"] = st.selectbox(
-                "Timeframe",
+                "Entry Timeframe",
                 tf_list,
                 index=tf_list.index(st.session_state["cfg_timeframe"]),
             )
@@ -437,7 +539,9 @@ with st.sidebar:
         order_sym = st.selectbox("Boom / Crash Pair", options=ALL_BOOM_CRASH, index=0)
         default_side_idx = 0 if "BOOM" in order_sym.upper() else 1
         order_side = st.radio("Direction (BUY Boom / SELL Crash)", ["BUY", "SELL"], index=default_side_idx, horizontal=True)
-        order_lot = st.number_input("Order Lot", min_value=0.01, max_value=10.0, value=float(st.session_state["cfg_lot"]), step=0.01)
+        order_lot = st.number_input(
+            "Order Lot", min_value=0.01, max_value=10.0, value=float(st.session_state["cfg_lot"]), step=0.01
+        )
         if st.button("🚀 Place Manual Spike Order", use_container_width=True):
             try:
                 r = requests.post(
@@ -447,6 +551,12 @@ with st.sidebar:
                         "symbol": order_sym,
                         "action": order_side,
                         "lot": float(order_lot),
+                        "htf_trend_enabled": bool(st.session_state["cfg_htf_trend_on"]),
+                        "htf_primary": st.session_state["cfg_htf_primary"],
+                        "htf_confirm_h4_d1": bool(st.session_state["cfg_htf_confirm_h4_d1"]),
+                        "h1_sl_tp_enabled": bool(st.session_state["cfg_h1_sl_tp_on"]),
+                        "h1_sl_atr_mult": float(st.session_state["cfg_h1_sl_mult"]),
+                        "h1_tp_rr": float(st.session_state["cfg_h1_tp_rr"]),
                         "use_recommended_sl_tp": bool(st.session_state["cfg_use_rec_sl_tp"]),
                         "use_recommended_lot": bool(st.session_state["cfg_use_rec_lot"]),
                         "std_sl_enabled": bool(st.session_state["cfg_std_sl_on"]),
@@ -459,7 +569,10 @@ with st.sidebar:
                     timeout=req_timeout,
                 )
                 res_j = r.json()
-                st.info(res_j.get("message") or f"Filled @ {res_j.get('price')} | SL {res_j.get('sl')} | TP {res_j.get('tp')}")
+                st.info(
+                    res_j.get("message")
+                    or f"Filled @ {res_j.get('price')} | SL {res_j.get('sl')} | TP {res_j.get('tp')}"
+                )
                 fetch_status(
                     bridge_url,
                     bridge_secret,
@@ -486,6 +599,7 @@ with st.sidebar:
     st.divider()
     auto_refresh = st.toggle("🔄 Auto-Refresh (3s)", value=True)
 
+
 # ===================== MAIN DYNAMIC DASHBOARD =====================
 @st.fragment(run_every=2 if auto_refresh else None)
 def render_live_dashboard():
@@ -504,11 +618,27 @@ def render_live_dashboard():
 
     payload = st.session_state.get("last_payload")
     live_auto = payload.get("auto_mode", st.session_state["cfg_auto_mode"]) if payload else st.session_state["cfg_auto_mode"]
-    live_pick_on = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"]) if payload else st.session_state["cfg_auto_pick"]
-    live_pick_cad = payload.get("auto_pick_cadence", st.session_state["cfg_pick_cadence"]) if payload else st.session_state["cfg_pick_cadence"]
-    live_pick_cnt = payload.get("auto_pick_count", st.session_state["cfg_pick_count"]) if payload else st.session_state["cfg_pick_count"]
-    live_sched = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"]) if payload else st.session_state["cfg_use_schedule"]
-    live_sess = payload.get("use_session_window", st.session_state["cfg_use_session"]) if payload else st.session_state["cfg_use_session"]
+    live_pick_on = (
+        payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"]) if payload else st.session_state["cfg_auto_pick"]
+    )
+    live_pick_cad = (
+        payload.get("auto_pick_cadence", st.session_state["cfg_pick_cadence"])
+        if payload
+        else st.session_state["cfg_pick_cadence"]
+    )
+    live_pick_cnt = (
+        payload.get("auto_pick_count", st.session_state["cfg_pick_count"]) if payload else st.session_state["cfg_pick_count"]
+    )
+    live_sched = (
+        payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"])
+        if payload
+        else st.session_state["cfg_use_schedule"]
+    )
+    live_sess = (
+        payload.get("use_session_window", st.session_state["cfg_use_session"])
+        if payload
+        else st.session_state["cfg_use_session"]
+    )
     live_sess_active = payload.get("session_active", True) if payload else True
     live_sess_label = (
         payload.get(
@@ -518,12 +648,45 @@ def render_live_dashboard():
         if payload
         else f"{int(st.session_state['cfg_sess_start']):02d}:00-{int(st.session_state['cfg_sess_end']):02d}:00"
     )
-    live_rec_lot = payload.get("use_recommended_lot", st.session_state["cfg_use_rec_lot"]) if payload else st.session_state["cfg_use_rec_lot"]
-    live_rec_sl_tp = payload.get("use_recommended_sl_tp", st.session_state["cfg_use_rec_sl_tp"]) if payload else st.session_state["cfg_use_rec_sl_tp"]
-    live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"]) if payload else st.session_state["cfg_trail_sl_on"]
-    live_std_sl = payload.get("std_sl_enabled", st.session_state["cfg_std_sl_on"]) if payload else st.session_state["cfg_std_sl_on"]
-    live_alt_sl = payload.get("alt_sl_enabled", st.session_state["cfg_alt_sl_on"]) if payload else st.session_state["cfg_alt_sl_on"]
-    live_tp = payload.get("manual_tp_enabled", st.session_state["cfg_tp_on"]) if payload else st.session_state["cfg_tp_on"]
+    live_htf_on = (
+        payload.get("htf_trend_enabled", st.session_state["cfg_htf_trend_on"])
+        if payload
+        else st.session_state["cfg_htf_trend_on"]
+    )
+    live_htf_pri = (
+        payload.get("htf_primary", st.session_state["cfg_htf_primary"])
+        if payload
+        else st.session_state["cfg_htf_primary"]
+    )
+    live_h1_sl_tp = (
+        payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"])
+        if payload
+        else st.session_state["cfg_h1_sl_tp_on"]
+    )
+    live_rec_lot = (
+        payload.get("use_recommended_lot", st.session_state["cfg_use_rec_lot"])
+        if payload
+        else st.session_state["cfg_use_rec_lot"]
+    )
+    live_rec_sl_tp = (
+        payload.get("use_recommended_sl_tp", st.session_state["cfg_use_rec_sl_tp"])
+        if payload
+        else st.session_state["cfg_use_rec_sl_tp"]
+    )
+    live_trail_sl = (
+        payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"])
+        if payload
+        else st.session_state["cfg_trail_sl_on"]
+    )
+    live_std_sl = (
+        payload.get("std_sl_enabled", st.session_state["cfg_std_sl_on"]) if payload else st.session_state["cfg_std_sl_on"]
+    )
+    live_alt_sl = (
+        payload.get("alt_sl_enabled", st.session_state["cfg_alt_sl_on"]) if payload else st.session_state["cfg_alt_sl_on"]
+    )
+    live_tp = (
+        payload.get("manual_tp_enabled", st.session_state["cfg_tp_on"]) if payload else st.session_state["cfg_tp_on"]
+    )
     live_active_syms = payload.get("active_symbols") if (payload and payload.get("active_symbols")) else resolved_syms
 
     hero_grad = (
@@ -593,7 +756,7 @@ def render_live_dashboard():
         <div class="hero-banner">
             <div class="hero-title">⚡ Malika Boom & Crash Spike Edge</div>
             <div class="hero-sub">
-                {"SPIKE ENGINE LIVE — Auto-searching top Boom/Crash setups & hunting spikes with profit locks" if live_auto else "SPIKE ENGINE STANDBY — Boom & Crash auto-scanner and telemetry ready"}
+                {"SPIKE ENGINE LIVE — HTF Trend (H1/H4/D1) + M1 Spike Entry + H1 SL/TP active" if live_auto else "SPIKE ENGINE STANDBY — Boom & Crash auto-scanner and telemetry ready"}
             </div>
         </div>
         """,
@@ -605,6 +768,8 @@ def render_live_dashboard():
     pills_markup = (
         '<div class="status-strip">'
         + pill_html("Auto Spike", bool(live_auto), st.session_state["cfg_timeframe"], accent="amber")
+        + pill_html("HTF Trend", bool(live_htf_on), live_htf_pri, accent="emerald")
+        + pill_html("H1 SL/TP", bool(live_h1_sl_tp), f"1:{st.session_state['cfg_h1_tp_rr']:.2f} R:R", accent="emerald")
         + pill_html("Auto-Pick", bool(live_pick_on), f"{live_pick_cad} Top {live_pick_cnt}", accent="amber")
         + pill_html("Rotation", bool(live_sched), st.session_state.get("bridge_today_name", ""), accent="emerald")
         + pill_html("Session", bool(live_sess), sess_detail, accent="emerald")
@@ -673,6 +838,8 @@ def render_live_dashboard():
                         {
                             "Symbol": sym,
                             "Bias": info.get("side"),
+                            "HTF Trend": info.get("htf_trend_bias", info.get("side")),
+                            "H4/D1": info.get("htf_align_status", "—"),
                             "State / Signal": info.get("signal_action"),
                             "Confidence": info.get("confidence"),
                             "Rank Score": info.get("trend_rank_score", 0.0),
@@ -714,47 +881,22 @@ def render_live_dashboard():
                                 st.session_state["cfg_use_schedule"],
                                 req_timeout,
                             )
-                            st.rerun()
                 else:
                     st.caption("No open trades right now.")
 
             with tab_ledger:
-                journal_rows = payload.get("journal", [])
-                if journal_rows:
-                    df_j = pd.DataFrame(journal_rows)
-                    drop_cols = [c for c in df_j.columns if c is None or str(c).strip() in ("", "null", "None")]
-                    if drop_cols:
-                        df_j = df_j.drop(columns=drop_cols)
-                    df_j["Profit_Num"] = pd.to_numeric(df_j.get("Profit_USD", 0.0), errors="coerce").fillna(0.0)
-                    df_j = df_j.sort_values(by="Time", ascending=False).reset_index(drop=True)
-                    today_prefix = datetime.now().strftime("%Y-%m-%d")
-                    todays_pl = df_j.loc[df_j["Time"].astype(str).str.startswith(today_prefix), "Profit_Num"].sum()
-                    clean_export_df = df_j.drop(columns=["Profit_Num"])
-
-                    l1, l2 = st.columns([3, 1])
-                    with l1:
-                        st.caption(
-                            f"Logged Deals: {len(df_j)} | Today's P/L ({today_prefix}): ${todays_pl:+.2f} | All-Time Journal P/L: ${df_j['Profit_Num'].sum():+.2f}"
-                        )
-                    with l2:
-                        st.download_button(
-                            label="⬇️ Download Ledger CSV",
-                            data=clean_export_df.to_csv(index=False).encode("utf-8"),
-                            file_name=f"malika_boom_crash_ledger_{today_prefix}.csv",
-                            mime="text/csv",
-                            use_container_width=True,
-                        )
-
-                    st.dataframe(clean_export_df, use_container_width=True)
+                ledger = payload.get("trade_ledger", [])
+                if ledger:
+                    st.dataframe(pd.DataFrame(ledger), use_container_width=True)
                 else:
-                    st.caption("No closed deals recorded in `trade_journal.csv` yet.")
+                    st.caption("No closed trade records yet.")
 
             with tab_logs:
-                if payload.get("signal_history"):
-                    for line in payload["signal_history"][:20]:
-                        st.text(line)
+                logs = payload.get("signal_logs", [])
+                if logs:
+                    st.dataframe(pd.DataFrame(logs), use_container_width=True)
                 else:
-                    st.caption("No recent signals or guard events yet.")
+                    st.caption("No signal logs yet.")
 
 
 render_live_dashboard()
