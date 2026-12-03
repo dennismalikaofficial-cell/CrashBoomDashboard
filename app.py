@@ -195,7 +195,7 @@ def push_mode_settings(
             "trailing_sl_enabled": bool(st.session_state["cfg_trail_sl_on"]),
             "trail_start_dollars": float(st.session_state["cfg_trail_start_usd"]),
             "trail_step_dollars": float(st.session_state["cfg_trail_step_usd"]),
-            "max_concurrent_symbols": 3,
+            "max_concurrent_symbols": 4,
             "symbols": clean_bc_list(active_symbols),
             "timeframe": "M1",
             "lot": float(st.session_state["cfg_lot"]),
@@ -264,7 +264,7 @@ with st.sidebar:
             value=st.session_state["cfg_auto_pick"],
         )
         st.session_state["cfg_trend_only_pick"] = st.toggle(
-            "Prioritize Uptrend / Downtrend Only",
+            "Prioritize Aligned Trends Only",
             value=st.session_state["cfg_trend_only_pick"],
         )
         cad_opts = ["MINUTE", "HOURLY", "DAILY"]
@@ -313,20 +313,7 @@ with st.sidebar:
                 st.error(f"Failed: {exc}")
 
     with st.popover("🧭 Action Price Rules (B/C M1 & FX H1)", use_container_width=True):
-        st.markdown("**Boom & Crash (Action Price Entry: M1)**")
-        st.session_state["cfg_htf_trend_on"] = st.toggle(
-            "Require HTF Trend Bias", value=st.session_state["cfg_htf_trend_on"]
-        )
-        htf_opts = ["H1", "H4", "D1"]
-        st.session_state["cfg_htf_primary"] = st.selectbox(
-            "Primary Trend TF", options=htf_opts, index=htf_opts.index(st.session_state["cfg_htf_primary"])
-        )
-        st.session_state["cfg_htf_confirm_h4_d1"] = st.toggle(
-            "Confirm With H4 / D1", value=st.session_state["cfg_htf_confirm_h4_d1"]
-        )
-        st.session_state["cfg_m1_pullback_filter"] = st.toggle(
-            "M1 Action Price Pullback Filter", value=st.session_state["cfg_m1_pullback_filter"]
-        )
+        st.markdown("**Boom & Crash (D1+H4+H1 Agree → M1 Entry)**")
         st.session_state["cfg_min_spike_score"] = st.slider(
             "Min Boom/Crash Score (M1)",
             min_value=50,
@@ -339,7 +326,7 @@ with st.sidebar:
         )
 
         st.divider()
-        st.markdown("**Major Forex (EURUSD, GBPUSD, USDJPY, USDCHF — D1+H4+H1 Align → H1 Action Price)**")
+        st.markdown("**Major Forex (EURUSD, GBPUSD, USDJPY, USDCHF — D1+H4+H1 Agree → H1 Entry)**")
         st.session_state["cfg_fx_auto"] = st.toggle(
             "Auto-Trade Major FX on H1 Align", value=st.session_state["cfg_fx_auto"]
         )
@@ -365,7 +352,7 @@ with st.sidebar:
         s1, s2 = st.columns(2)
         with s1:
             st.session_state["cfg_h1_sl_mult"] = st.number_input(
-                "SL ATR Mult", min_value=0.3, max_value=5.0, value=float(st.session_state["cfg_h1_sl_mult"]), step=0.1
+                "SL Range Mult", min_value=0.3, max_value=5.0, value=float(st.session_state["cfg_h1_sl_mult"]), step=0.1
             )
         with s2:
             st.session_state["cfg_h1_tp_rr"] = st.number_input(
@@ -456,6 +443,7 @@ def render_live_dashboard():
 
     payload = st.session_state.get("last_payload")
     live_auto = payload.get("auto_mode", st.session_state["cfg_auto_mode"]) if payload else st.session_state["cfg_auto_mode"]
+    algo_allowed = payload.get("algo_trading_allowed", True) if payload else True
     live_fx_auto = payload.get("forex_auto_enabled", st.session_state["cfg_fx_auto"]) if payload else st.session_state["cfg_fx_auto"]
     live_pick = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"]) if payload else st.session_state["cfg_auto_pick"]
     live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"]) if payload else st.session_state["cfg_use_schedule"]
@@ -499,14 +487,19 @@ def render_live_dashboard():
         }}
         </style>
         <div class="hero-banner">
-            <div class="hero-title">⚡ Malika Action Price Edge</div>
+            <div class="hero-title">⚡ Malika Pure Action Price Edge</div>
             <div class="hero-sub">
-                Boom & Crash Action Price: M1  |  Major Forex (EURUSD, GBPUSD, USDJPY, USDCHF): D1+H4+H1 Align → H1 Action Price
+                Boom & Crash: D1+H4+H1 Agree → M1 Action Price Entry  |  Major Forex (EURUSD, GBPUSD, USDJPY, USDCHF): D1+H4+H1 Agree → H1 Action Price Entry
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+    if live_auto and not algo_allowed:
+        st.error(
+            "🚨 **MetaTrader 5 'Algo Trading' is currently OFF!** Click the **Algo Trading** button at the top toolbar of your MT5 terminal so it turns green and can place auto orders."
+        )
 
     sync_label = st.session_state.get("last_sync_time") or datetime.now().strftime("%H:%M:%S")
     pills_markup = (
@@ -515,7 +508,7 @@ def render_live_dashboard():
         + pill_html("Major FX H1", bool(live_fx_auto), "4 Pairs", accent="emerald")
         + pill_html("Top Trending", bool(live_pick), f"Top {st.session_state['cfg_pick_count']}", accent="amber")
         + pill_html("Rotation", bool(live_rot), datetime.now().strftime("%a"), accent="emerald")
-        + pill_html("HTF Filter", bool(live_htf_on), "D1/H4/H1", accent="emerald")
+        + pill_html("Pure Action Px", bool(live_htf_on), "Swing + Candles", accent="emerald")
         + pill_html("Action SL/TP", bool(live_h1_sl_tp), f"1:{st.session_state['cfg_h1_tp_rr']:.2f} R:R", accent="emerald")
         + pill_html("Trailing SL", bool(live_trail_sl), f"Start ${st.session_state['cfg_trail_start_usd']:.2f}", accent="amber")
         + f'<span class="pill-off">📌 Active B/C: {", ".join(live_active_syms)}</span>'
@@ -589,15 +582,15 @@ def render_live_dashboard():
                             "Symbol": sym,
                             "Entry TF": etf,
                             "Bias": info.get("direction"),
-                            "HTF Trend": info.get("htf_trend_bias", info.get("direction")),
+                            "HTF Structure": info.get("htf_trend_bias", info.get("direction")),
                             "Alignment": info.get("htf_align_status", "—"),
+                            "Candle & Pattern": info.get("candle_pattern", "—"),
                             "Action": info.get("action"),
                             "Confidence": info.get("confidence"),
                             "Rank Score": info.get("trend_rank_score", 0.0),
                             "Action Px": info.get("action_price", info.get("rec_entry")),
                             "Rec SL": info.get("rec_sl_price"),
                             "Rec TP": info.get("rec_tp_price"),
-                            "RSI": info.get("rsi"),
                             "Lot": info.get("effective_lot"),
                         }
                     )
