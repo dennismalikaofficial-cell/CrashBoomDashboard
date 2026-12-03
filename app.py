@@ -15,6 +15,8 @@ ALL_BOOM_CRASH = [
     "Crash 300 Index",
 ]
 
+MAJOR_FOREX_PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF"]
+
 FALLBACK_WEEKLY_SCHEDULE = {
     "Monday": ["Boom 1000 Index", "Crash 1000 Index"],
     "Tuesday": ["Boom 500 Index", "Crash 500 Index"],
@@ -25,7 +27,7 @@ FALLBACK_WEEKLY_SCHEDULE = {
     "Sunday": ["Boom 500 Index", "Crash 500 Index"],
 }
 
-st.set_page_config(page_title="Malika Boom & Crash Spike Edge", layout="wide")
+st.set_page_config(page_title="Malika Action Price Edge", layout="wide")
 
 
 def clean_bc_list(syms) -> list[str]:
@@ -40,6 +42,7 @@ for k, v in {
     "last_sync_time": None,
     "cfg_hydrated": False,
     "cfg_auto_mode": False,
+    "cfg_fx_auto": True,
     "cfg_auto_pick": True,
     "cfg_trend_only_pick": True,
     "cfg_pick_cadence": "HOURLY",
@@ -50,6 +53,7 @@ for k, v in {
     "cfg_htf_confirm_h4_d1": True,
     "cfg_m1_pullback_filter": True,
     "cfg_min_spike_score": 62,
+    "cfg_min_fx_score": 65,
     "cfg_cooldown_bars": 5,
     "cfg_h1_sl_tp_on": True,
     "cfg_h1_sl_mult": 1.2,
@@ -58,8 +62,10 @@ for k, v in {
     "cfg_trail_start_usd": 0.50,
     "cfg_trail_step_usd": 0.25,
     "cfg_lot": 0.20,
+    "cfg_fx_lot": 0.05,
     "cfg_symbols": ["Boom 1000 Index", "Crash 1000 Index"],
     "today_ledger_only": True,
+    "telem_filter": "All Markets",
 }.items():
     if k not in st.session_state:
         st.session_state[k] = v
@@ -80,6 +86,7 @@ def hydrate_from_payload(payload: dict, force: bool = False):
 
     bool_map = {
         "auto_mode": "cfg_auto_mode",
+        "forex_auto_enabled": "cfg_fx_auto",
         "auto_pick_enabled": "cfg_auto_pick",
         "trend_only_pick": "cfg_trend_only_pick",
         "use_daily_schedule": "cfg_use_schedule",
@@ -101,6 +108,8 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         st.session_state["cfg_htf_primary"] = payload["htf_primary"]
     if "min_spike_score" in payload:
         st.session_state["cfg_min_spike_score"] = max(45, min(int(payload["min_spike_score"]), 95))
+    if "min_fx_score" in payload:
+        st.session_state["cfg_min_fx_score"] = max(45, min(int(payload["min_fx_score"]), 95))
     if "cooldown_bars" in payload:
         st.session_state["cfg_cooldown_bars"] = max(0, min(int(payload["cooldown_bars"]), 60))
     if "h1_sl_atr_mult" in payload:
@@ -113,6 +122,8 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         st.session_state["cfg_trail_step_usd"] = float(payload["trail_step_dollars"])
     if "lot" in payload:
         st.session_state["cfg_lot"] = float(payload["lot"])
+    if "fx_lot" in payload:
+        st.session_state["cfg_fx_lot"] = float(payload["fx_lot"])
     if (
         payload.get("active_symbols")
         and not st.session_state.get("cfg_auto_pick")
@@ -161,6 +172,7 @@ def push_mode_settings(
         json={
             "secret": bridge_secret,
             "auto_mode": bool(st.session_state["cfg_auto_mode"]),
+            "forex_auto_enabled": bool(st.session_state["cfg_fx_auto"]),
             "auto_pick_enabled": bool(st.session_state["cfg_auto_pick"]),
             "trend_only_pick": bool(st.session_state["cfg_trend_only_pick"]),
             "auto_pick_cadence": st.session_state["cfg_pick_cadence"],
@@ -173,6 +185,7 @@ def push_mode_settings(
             "htf_confirm_h4_d1": bool(st.session_state["cfg_htf_confirm_h4_d1"]),
             "m1_pullback_filter": bool(st.session_state["cfg_m1_pullback_filter"]),
             "min_spike_score": int(st.session_state["cfg_min_spike_score"]),
+            "min_fx_score": int(st.session_state["cfg_min_fx_score"]),
             "cooldown_bars": int(st.session_state["cfg_cooldown_bars"]),
             "h1_sl_tp_enabled": bool(st.session_state["cfg_h1_sl_tp_on"]),
             "h1_sl_atr_mult": float(st.session_state["cfg_h1_sl_mult"]),
@@ -182,10 +195,11 @@ def push_mode_settings(
             "trailing_sl_enabled": bool(st.session_state["cfg_trail_sl_on"]),
             "trail_start_dollars": float(st.session_state["cfg_trail_start_usd"]),
             "trail_step_dollars": float(st.session_state["cfg_trail_step_usd"]),
-            "max_concurrent_symbols": 2,
+            "max_concurrent_symbols": 3,
             "symbols": clean_bc_list(active_symbols),
             "timeframe": "M1",
             "lot": float(st.session_state["cfg_lot"]),
+            "fx_lot": float(st.session_state["cfg_fx_lot"]),
         },
         timeout=timeout,
     )
@@ -226,7 +240,7 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Bridge error: {exc}")
 
-    auto_spike_val = st.toggle("⚡ Auto Spike Execution (M1)", value=bool(st.session_state["cfg_auto_mode"]))
+    auto_spike_val = st.toggle("⚡ Auto Execution (B/C M1 + FX H1)", value=bool(st.session_state["cfg_auto_mode"]))
     if auto_spike_val != bool(st.session_state["cfg_auto_mode"]):
         st.session_state["cfg_auto_mode"] = auto_spike_val
         try:
@@ -246,9 +260,8 @@ with st.sidebar:
 
     with st.popover("🔄 Rotation & Top Trending Pairs", use_container_width=True):
         st.session_state["cfg_auto_pick"] = st.toggle(
-            "Auto-Pick Top Trending Pairs",
+            "Auto-Pick Top Trending B/C Pairs",
             value=st.session_state["cfg_auto_pick"],
-            help="Ranks pairs by trend strength (UPTREND / DOWNTREND) and spike score.",
         )
         st.session_state["cfg_trend_only_pick"] = st.toggle(
             "Prioritize Uptrend / Downtrend Only",
@@ -270,14 +283,13 @@ with st.sidebar:
         st.session_state["cfg_use_schedule"] = st.toggle(
             "Daily Rotation Schedule",
             value=st.session_state["cfg_use_schedule"],
-            help="Rotates Boom & Crash pairs across the week when Auto-Pick is off.",
         )
         today_name = datetime.now().strftime("%A")
         st.caption(f"Today ({today_name}): {', '.join(FALLBACK_WEEKLY_SCHEDULE.get(today_name, []))}")
 
         if not st.session_state["cfg_auto_pick"] and not st.session_state["cfg_use_schedule"]:
             picked = st.multiselect(
-                "Manual Pairs",
+                "Manual B/C Pairs",
                 options=ALL_BOOM_CRASH,
                 default=clean_bc_list(st.session_state["cfg_symbols"]),
             )
@@ -300,7 +312,8 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Failed: {exc}")
 
-    with st.popover("🧭 HTF Trend (H1/H4/D1) → M1 & H1 SL/TP", use_container_width=True):
+    with st.popover("🧭 Action Price Rules (B/C M1 & FX H1)", use_container_width=True):
+        st.markdown("**Boom & Crash (Action Price Entry: M1)**")
         st.session_state["cfg_htf_trend_on"] = st.toggle(
             "Require HTF Trend Bias", value=st.session_state["cfg_htf_trend_on"]
         )
@@ -312,64 +325,66 @@ with st.sidebar:
             "Confirm With H4 / D1", value=st.session_state["cfg_htf_confirm_h4_d1"]
         )
         st.session_state["cfg_m1_pullback_filter"] = st.toggle(
-            "M1 Pullback / Rejection Filter", value=st.session_state["cfg_m1_pullback_filter"]
+            "M1 Action Price Pullback Filter", value=st.session_state["cfg_m1_pullback_filter"]
         )
         st.session_state["cfg_min_spike_score"] = st.slider(
-            "Min Entry Score (Lower = More Entries)",
+            "Min Boom/Crash Score (M1)",
             min_value=50,
             max_value=90,
             value=int(st.session_state["cfg_min_spike_score"]),
             step=2,
         )
-        st.session_state["cfg_cooldown_bars"] = st.slider(
-            "Cooldown (M1 Bars)", min_value=0, max_value=30, value=int(st.session_state["cfg_cooldown_bars"])
+        st.session_state["cfg_lot"] = st.number_input(
+            "Boom/Crash Lot", min_value=0.01, max_value=10.0, value=float(st.session_state["cfg_lot"]), step=0.01
         )
+
         st.divider()
+        st.markdown("**Major Forex (EURUSD, GBPUSD, USDJPY, USDCHF — D1+H4+H1 Align → H1 Action Price)**")
+        st.session_state["cfg_fx_auto"] = st.toggle(
+            "Auto-Trade Major FX on H1 Align", value=st.session_state["cfg_fx_auto"]
+        )
+        st.session_state["cfg_min_fx_score"] = st.slider(
+            "Min Forex H1 Score",
+            min_value=50,
+            max_value=90,
+            value=int(st.session_state["cfg_min_fx_score"]),
+            step=2,
+        )
+        st.session_state["cfg_fx_lot"] = st.number_input(
+            "Major FX Lot", min_value=0.01, max_value=10.0, value=float(st.session_state["cfg_fx_lot"]), step=0.01
+        )
+
+        st.divider()
+        st.markdown("**Action Price SL / TP & Trailing Lock**")
+        st.session_state["cfg_cooldown_bars"] = st.slider(
+            "Cooldown (Bars)", min_value=0, max_value=30, value=int(st.session_state["cfg_cooldown_bars"])
+        )
         st.session_state["cfg_h1_sl_tp_on"] = st.toggle(
-            "H1 Structure SL & TP", value=st.session_state["cfg_h1_sl_tp_on"]
+            "Auto Action-Price SL & TP", value=st.session_state["cfg_h1_sl_tp_on"]
         )
         s1, s2 = st.columns(2)
         with s1:
             st.session_state["cfg_h1_sl_mult"] = st.number_input(
-                "H1 SL ATR Mult",
-                min_value=0.3,
-                max_value=5.0,
-                value=float(st.session_state["cfg_h1_sl_mult"]),
-                step=0.1,
+                "SL ATR Mult", min_value=0.3, max_value=5.0, value=float(st.session_state["cfg_h1_sl_mult"]), step=0.1
             )
         with s2:
             st.session_state["cfg_h1_tp_rr"] = st.number_input(
-                "H1 Target R:R",
-                min_value=0.5,
-                max_value=10.0,
-                value=float(st.session_state["cfg_h1_tp_rr"]),
-                step=0.25,
+                "Target R:R", min_value=0.5, max_value=10.0, value=float(st.session_state["cfg_h1_tp_rr"]), step=0.25
             )
-        st.session_state["cfg_lot"] = st.number_input(
-            "Base Lot", min_value=0.01, max_value=10.0, value=float(st.session_state["cfg_lot"]), step=0.01
-        )
         st.session_state["cfg_trail_sl_on"] = st.toggle(
             "Trailing Profit Lock ($)", value=st.session_state["cfg_trail_sl_on"]
         )
         t1, t2 = st.columns(2)
         with t1:
             st.session_state["cfg_trail_start_usd"] = st.number_input(
-                "Lock Start ($)",
-                min_value=0.10,
-                max_value=200.0,
-                value=float(st.session_state["cfg_trail_start_usd"]),
-                step=0.10,
+                "Lock Start ($)", min_value=0.10, max_value=200.0, value=float(st.session_state["cfg_trail_start_usd"]), step=0.10
             )
         with t2:
             st.session_state["cfg_trail_step_usd"] = st.number_input(
-                "Trail Step ($)",
-                min_value=0.05,
-                max_value=100.0,
-                value=float(st.session_state["cfg_trail_step_usd"]),
-                step=0.05,
+                "Trail Step ($)", min_value=0.05, max_value=100.0, value=float(st.session_state["cfg_trail_step_usd"]), step=0.05
             )
 
-        if st.button("Apply Strategy Settings", use_container_width=True):
+        if st.button("Apply Action Price Settings", use_container_width=True):
             try:
                 push_mode_settings(
                     bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
@@ -387,13 +402,17 @@ with st.sidebar:
                 st.error(f"Failed: {exc}")
 
     with st.popover("🎯 Manual Order / Close All", use_container_width=True):
-        order_sym = st.selectbox("Boom / Crash Pair", options=ALL_BOOM_CRASH, index=0)
-        default_side_idx = 0 if "BOOM" in order_sym.upper() else 1
+        manual_choices = ALL_BOOM_CRASH + MAJOR_FOREX_PAIRS
+        order_sym = st.selectbox("Pair (Boom/Crash M1 or Major FX H1)", options=manual_choices, index=0)
+        default_side_idx = 0 if "BOOM" in order_sym.upper() else (1 if "CRASH" in order_sym.upper() else 0)
         order_side = st.radio("Side", ["BUY", "SELL"], index=default_side_idx, horizontal=True)
-        order_lot = st.number_input(
-            "Lot", min_value=0.01, max_value=10.0, value=float(st.session_state["cfg_lot"]), step=0.01
+        default_lot_val = (
+            float(st.session_state["cfg_fx_lot"])
+            if order_sym in MAJOR_FOREX_PAIRS
+            else float(st.session_state["cfg_lot"])
         )
-        if st.button("🚀 Place Order", use_container_width=True):
+        order_lot = st.number_input("Lot", min_value=0.01, max_value=10.0, value=default_lot_val, step=0.01)
+        if st.button("🚀 Place Order @ Action Px", use_container_width=True):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/trade",
@@ -437,11 +456,10 @@ def render_live_dashboard():
 
     payload = st.session_state.get("last_payload")
     live_auto = payload.get("auto_mode", st.session_state["cfg_auto_mode"]) if payload else st.session_state["cfg_auto_mode"]
+    live_fx_auto = payload.get("forex_auto_enabled", st.session_state["cfg_fx_auto"]) if payload else st.session_state["cfg_fx_auto"]
     live_pick = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"]) if payload else st.session_state["cfg_auto_pick"]
     live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"]) if payload else st.session_state["cfg_use_schedule"]
     live_htf_on = payload.get("htf_trend_enabled", st.session_state["cfg_htf_trend_on"]) if payload else st.session_state["cfg_htf_trend_on"]
-    live_htf_pri = payload.get("htf_primary", st.session_state["cfg_htf_primary"]) if payload else st.session_state["cfg_htf_primary"]
-    live_min_sc = payload.get("min_spike_score", st.session_state["cfg_min_spike_score"]) if payload else st.session_state["cfg_min_spike_score"]
     live_h1_sl_tp = payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"]) if payload else st.session_state["cfg_h1_sl_tp_on"]
     live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"]) if payload else st.session_state["cfg_trail_sl_on"]
     live_active_syms = payload.get("active_symbols") if (payload and payload.get("active_symbols")) else st.session_state["cfg_symbols"]
@@ -481,9 +499,9 @@ def render_live_dashboard():
         }}
         </style>
         <div class="hero-banner">
-            <div class="hero-title">⚡ Malika Boom & Crash Spike Edge</div>
+            <div class="hero-title">⚡ Malika Action Price Edge</div>
             <div class="hero-sub">
-                {"SPIKE ENGINE LIVE — HTF Trend (H1/H4/D1) + M1 Entry + H1 SL/TP" if live_auto else "SPIKE ENGINE STANDBY"}
+                Boom & Crash Action Price: M1  |  Major Forex (EURUSD, GBPUSD, USDJPY, USDCHF): D1+H4+H1 Align → H1 Action Price
             </div>
         </div>
         """,
@@ -493,13 +511,14 @@ def render_live_dashboard():
     sync_label = st.session_state.get("last_sync_time") or datetime.now().strftime("%H:%M:%S")
     pills_markup = (
         '<div class="status-strip">'
-        + pill_html("Auto Spike", bool(live_auto), f"Min {live_min_sc}", accent="amber")
+        + pill_html("Auto Mode", bool(live_auto), "Action Px", accent="amber")
+        + pill_html("Major FX H1", bool(live_fx_auto), "4 Pairs", accent="emerald")
         + pill_html("Top Trending", bool(live_pick), f"Top {st.session_state['cfg_pick_count']}", accent="amber")
         + pill_html("Rotation", bool(live_rot), datetime.now().strftime("%a"), accent="emerald")
-        + pill_html("HTF Trend", bool(live_htf_on), live_htf_pri, accent="emerald")
-        + pill_html("H1 SL/TP", bool(live_h1_sl_tp), f"1:{st.session_state['cfg_h1_tp_rr']:.2f} R:R", accent="emerald")
+        + pill_html("HTF Filter", bool(live_htf_on), "D1/H4/H1", accent="emerald")
+        + pill_html("Action SL/TP", bool(live_h1_sl_tp), f"1:{st.session_state['cfg_h1_tp_rr']:.2f} R:R", accent="emerald")
         + pill_html("Trailing SL", bool(live_trail_sl), f"Start ${st.session_state['cfg_trail_start_usd']:.2f}", accent="amber")
-        + f'<span class="pill-off">📌 Active: {", ".join(live_active_syms)}</span>'
+        + f'<span class="pill-off">📌 Active B/C: {", ".join(live_active_syms)}</span>'
         + f'<span class="pill-off">🕒 Synced: {sync_label}</span>'
         + "</div>"
     )
@@ -538,39 +557,54 @@ def render_live_dashboard():
 
         if open_trades:
             open_summary = [
-                f"{t['Symbol']} [{t.get('Source', 'MT5')}] ({t['Type']} {t['Lot']} @ {t['Action Px']} | P/L: ${t['P/L ($)']})"
+                f"{t['Symbol']} [{t.get('Source', 'MT5')}] ({t['Type']} {t['Lot']} @ Action Px {t['Action Px']} | P/L: ${t['P/L ($)']})"
                 for t in open_trades
             ]
             st.success("🟢 **OPEN ON MT5:** " + "  •  ".join(open_summary))
 
         tab_live, tab_trades, tab_ledger, tab_logs = st.tabs(
-            ["📡 Spike Telemetry", "📈 Open MT5 Pairs & Close", "📒 Trade Ledger", "🧾 Signal Log"]
+            ["📡 Action Price Telemetry", "📈 Open MT5 Pairs & Close", "📒 Trade Ledger", "🧾 Signal Log"]
         )
 
         with tab_live:
             telem = payload.get("symbol_telemetry", {})
             if telem:
-                rows = [
-                    {
-                        "Symbol": sym,
-                        "M1 Bias": info.get("direction"),
-                        "HTF Trend": info.get("htf_trend_bias", info.get("direction")),
-                        "H4/D1": info.get("htf_align_status", "—"),
-                        "Action": info.get("action"),
-                        "Confidence": info.get("confidence"),
-                        "Rank Score": info.get("trend_rank_score", 0.0),
-                        "Action Px": info.get("rec_entry"),
-                        "Rec SL Px": f"{info.get('rec_sl_price')} ({info.get('rec_sl_points', 0)} pts)",
-                        "Rec TP Px": f"{info.get('rec_tp_price')} ({info.get('rec_tp_points', 0)} pts)",
-                        "RSI": info.get("rsi"),
-                        "Lot": info.get("effective_lot"),
-                    }
-                    for sym, info in telem.items()
-                ]
+                st.session_state["telem_filter"] = st.radio(
+                    "Filter View",
+                    ["All Markets", "Boom & Crash [M1 Action Px]", "Major Forex [H1 Action Px]"],
+                    horizontal=True,
+                    index=["All Markets", "Boom & Crash [M1 Action Px]", "Major Forex [H1 Action Px]"].index(
+                        st.session_state.get("telem_filter", "All Markets")
+                    ),
+                )
+                rows = []
+                for sym, info in telem.items():
+                    etf = info.get("entry_tf", "M1")
+                    if st.session_state["telem_filter"] == "Boom & Crash [M1 Action Px]" and etf != "M1":
+                        continue
+                    if st.session_state["telem_filter"] == "Major Forex [H1 Action Px]" and etf != "H1":
+                        continue
+                    rows.append(
+                        {
+                            "Symbol": sym,
+                            "Entry TF": etf,
+                            "Bias": info.get("direction"),
+                            "HTF Trend": info.get("htf_trend_bias", info.get("direction")),
+                            "Alignment": info.get("htf_align_status", "—"),
+                            "Action": info.get("action"),
+                            "Confidence": info.get("confidence"),
+                            "Rank Score": info.get("trend_rank_score", 0.0),
+                            "Action Px": info.get("action_price", info.get("rec_entry")),
+                            "Rec SL": info.get("rec_sl_price"),
+                            "Rec TP": info.get("rec_tp_price"),
+                            "RSI": info.get("rsi"),
+                            "Lot": info.get("effective_lot"),
+                        }
+                    )
                 rows.sort(key=lambda r: r["Rank Score"], reverse=True)
                 st.dataframe(rows, use_container_width=True)
             else:
-                st.caption("Waiting for live Boom & Crash telemetry...")
+                st.caption("Waiting for live Action Price telemetry...")
 
         with tab_trades:
             if open_trades:
