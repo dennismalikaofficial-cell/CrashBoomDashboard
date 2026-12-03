@@ -17,14 +17,15 @@ ALL_BOOM_CRASH = [
 
 MAJOR_FOREX_PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF"]
 
+# Unified Daily Schedule: Boom & Crash + Major Forex (Pure Action Price)
 FALLBACK_WEEKLY_SCHEDULE = {
-    "Monday": ["Boom 1000 Index", "Crash 1000 Index"],
-    "Tuesday": ["Boom 500 Index", "Crash 500 Index"],
-    "Wednesday": ["Boom 1000 Index", "Crash 500 Index"],
-    "Thursday": ["Boom 500 Index", "Crash 1000 Index"],
-    "Friday": ["Boom 300 Index", "Crash 300 Index"],
-    "Saturday": ["Boom 1000 Index", "Crash 1000 Index"],
-    "Sunday": ["Boom 500 Index", "Crash 500 Index"],
+    "Monday": ["Boom 1000 Index", "Crash 1000 Index", "EURUSD", "GBPUSD"],
+    "Tuesday": ["Boom 500 Index", "Crash 500 Index", "USDJPY", "USDCHF"],
+    "Wednesday": ["Boom 1000 Index", "Crash 500 Index", "EURUSD", "USDJPY"],
+    "Thursday": ["Boom 500 Index", "Crash 1000 Index", "GBPUSD", "USDCHF"],
+    "Friday": ["Boom 300 Index", "Crash 300 Index", "EURUSD", "GBPUSD"],
+    "Saturday": ["Boom 1000 Index", "Crash 1000 Index", "USDJPY", "USDCHF"],
+    "Sunday": ["Boom 500 Index", "Crash 500 Index", "EURUSD", "GBPUSD"],
 }
 
 st.set_page_config(page_title="Malika Action Price Edge", layout="wide")
@@ -47,7 +48,7 @@ for k, v in {
     "cfg_trend_only_pick": True,
     "cfg_pick_cadence": "HOURLY",
     "cfg_pick_count": 2,
-    "cfg_use_schedule": False,
+    "cfg_use_schedule": True,
     "cfg_htf_trend_on": True,
     "cfg_htf_primary": "H1",
     "cfg_htf_confirm_h4_d1": True,
@@ -258,9 +259,9 @@ with st.sidebar:
         except Exception as exc:
             st.error(f"Toggle update failed: {exc}")
 
-    with st.popover("🔄 Rotation & Top Trending Pairs", use_container_width=True):
+    with st.popover("🔄 Unified Schedule & Top Priorities", use_container_width=True):
         st.session_state["cfg_auto_pick"] = st.toggle(
-            "Auto-Pick Top Trending B/C Pairs",
+            "Auto-Pick Top Action-Price Pairs",
             value=st.session_state["cfg_auto_pick"],
         )
         st.session_state["cfg_trend_only_pick"] = st.toggle(
@@ -274,20 +275,20 @@ with st.sidebar:
             index=cad_opts.index(st.session_state["cfg_pick_cadence"]),
         )
         st.session_state["cfg_pick_count"] = st.radio(
-            "Top Pairs Count",
+            "Top B/C Pairs Count",
             options=[1, 2],
             index=1 if int(st.session_state["cfg_pick_count"]) == 2 else 0,
             horizontal=True,
         )
         st.divider()
         st.session_state["cfg_use_schedule"] = st.toggle(
-            "Daily Rotation Schedule",
+            "Daily Rotation Priority (Boom/Crash + Forex)",
             value=st.session_state["cfg_use_schedule"],
         )
         today_name = datetime.now().strftime("%A")
-        st.caption(f"Today ({today_name}): {', '.join(FALLBACK_WEEKLY_SCHEDULE.get(today_name, []))}")
+        st.caption(f"Today ({today_name}) Schedule: {', '.join(FALLBACK_WEEKLY_SCHEDULE.get(today_name, []))}")
 
-        if not st.session_state["cfg_auto_pick"] and not st.session_state["cfg_use_schedule"]:
+        if not st.session_state["cfg_auto_pick"]:
             picked = st.multiselect(
                 "Manual B/C Pairs",
                 options=ALL_BOOM_CRASH,
@@ -308,7 +309,7 @@ with st.sidebar:
                     req_timeout,
                     force_hydrate=True,
                 )
-                st.success("Top trending pairs re-ranked & synced")
+                st.success("Unified schedule & top priorities synced")
             except Exception as exc:
                 st.error(f"Failed: {exc}")
 
@@ -443,7 +444,6 @@ def render_live_dashboard():
 
     payload = st.session_state.get("last_payload")
     live_auto = payload.get("auto_mode", st.session_state["cfg_auto_mode"]) if payload else st.session_state["cfg_auto_mode"]
-    algo_allowed = payload.get("algo_trading_allowed", True) if payload else True
     live_fx_auto = payload.get("forex_auto_enabled", st.session_state["cfg_fx_auto"]) if payload else st.session_state["cfg_fx_auto"]
     live_pick = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"]) if payload else st.session_state["cfg_auto_pick"]
     live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"]) if payload else st.session_state["cfg_use_schedule"]
@@ -451,6 +451,7 @@ def render_live_dashboard():
     live_h1_sl_tp = payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"]) if payload else st.session_state["cfg_h1_sl_tp_on"]
     live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"]) if payload else st.session_state["cfg_trail_sl_on"]
     live_active_syms = payload.get("active_symbols") if (payload and payload.get("active_symbols")) else st.session_state["cfg_symbols"]
+    live_active_fx = payload.get("active_fx_symbols") if (payload and payload.get("active_fx_symbols")) else ["EURUSD", "GBPUSD"]
 
     hero_grad = (
         "linear-gradient(120deg, #064e3b 0%, #0f766e 52%, #b45309 100%)"
@@ -502,29 +503,25 @@ def render_live_dashboard():
         <div class="hero-banner">
             <div class="hero-title">⚡ Malika Pure Action Price Edge</div>
             <div class="hero-sub">
-                Boom & Crash: D1+H4+H1 Agree → M1 Action Price Entry  |  Major Forex (EURUSD, GBPUSD, USDJPY, USDCHF): D1+H4+H1 Agree → H1 Action Price Entry
+                Unified Daily Rotation + Top Priorities across Boom & Crash (D1+H4+H1 → M1 Action Px) and Major Forex (D1+H4+H1 → H1 Action Px)
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    if live_auto and not algo_allowed:
-        st.error(
-            "🚨 **MetaTrader 5 'Algo Trading' is currently OFF!** Click the **Algo Trading** button at the top toolbar of your MT5 terminal so it turns green and can place auto orders."
-        )
-
     sync_label = st.session_state.get("last_sync_time") or datetime.now().strftime("%H:%M:%S")
     pills_markup = (
         '<div class="status-strip">'
         + pill_html("Auto Mode", bool(live_auto), "Action Px", accent="amber")
         + pill_html("Major FX H1", bool(live_fx_auto), "4 Pairs", accent="emerald")
-        + pill_html("Top Trending", bool(live_pick), f"Top {st.session_state['cfg_pick_count']}", accent="amber")
-        + pill_html("Rotation", bool(live_rot), datetime.now().strftime("%a"), accent="emerald")
+        + pill_html("Top Priorities", bool(live_pick), f"Top {st.session_state['cfg_pick_count']}", accent="amber")
+        + pill_html("Unified Schedule", bool(live_rot), datetime.now().strftime("%a"), accent="emerald")
         + pill_html("Pure Action Px", bool(live_htf_on), "Swing + Candles", accent="emerald")
         + pill_html("Action SL/TP", bool(live_h1_sl_tp), f"1:{st.session_state['cfg_h1_tp_rr']:.2f} R:R", accent="emerald")
         + pill_html("Trailing SL", bool(live_trail_sl), f"Start ${st.session_state['cfg_trail_start_usd']:.2f}", accent="amber")
-        + f'<span class="pill-off">📌 Active B/C: {", ".join(live_active_syms)}</span>'
+        + f'<span class="pill-off">📌 Top B/C: {", ".join(live_active_syms)}</span>'
+        + f'<span class="pill-off">💱 Top FX: {", ".join(live_active_fx)}</span>'
         + f'<span class="pill-off">🕒 Synced: {sync_label}</span>'
         + "</div>"
     )
@@ -532,7 +529,7 @@ def render_live_dashboard():
 
     c_sync, c_ref = st.columns([2, 1])
     with c_sync:
-        sync_now = st.button("📡 Sync Now (Force Re-Scan & Pick Top Trending)", use_container_width=True)
+        sync_now = st.button("📡 Sync Now (Force Re-Scan & Pick Top Priorities)", use_container_width=True)
     with c_ref:
         refresh_now = st.button("🔄 Refresh Now", use_container_width=True)
 
@@ -575,46 +572,57 @@ def render_live_dashboard():
         with tab_live:
             telem = payload.get("symbol_telemetry", {})
             if telem:
-                # Show PIPS announcement banner for every aligned BUY/SELL setup
                 aligned_signals = [
                     (sym, info)
                     for sym, info in telem.items()
                     if info.get("action") in ("BUY", "SELL")
                 ]
-                if aligned_signals:
-                    for sym, info in aligned_signals:
-                        act = info.get("action")
-                        entry_px = info.get("action_price", info.get("rec_entry"))
-                        tp1_p = info.get("tp1_pips", 0.0)
-                        tp2_p = info.get("tp2_pips", 0.0)
-                        tp3_p = info.get("tp3_pips", 0.0)
-                        sl_p = info.get("sl_pips", 0.0)
-                        tp1_px = info.get("rec_tp1_price", 0.0)
-                        tp2_px = info.get("rec_tp2_price", 0.0)
-                        tp3_px = info.get("rec_tp3_price", 0.0)
-                        sl_px = info.get("rec_sl_price", 0.0)
-                        st.markdown(
-                            f"""
-                            <div class="pips-card">
-                                📐 <b>PIPS ALERT — {sym} ALIGNED ({act} @ Action Px {entry_px})</b><br>
-                                Since <b>{sym}</b> is aligned, from Entry <b>{entry_px}</b>:<br>
-                                • To reach <b>1st TP</b>: <b>{tp1_p} PIPS</b> (Target: <code>{tp1_px}</code>) &nbsp;|&nbsp;
-                                • <b>2nd TP</b>: <b>{tp2_p} PIPS</b> (Target: <code>{tp2_px}</code>) &nbsp;|&nbsp;
-                                • <b>3rd TP</b>: <b>{tp3_p} PIPS</b> (Target: <code>{tp3_px}</code>) &nbsp;|&nbsp;
-                                • If <b>Loss (SL)</b>: <b>{sl_p} PIPS</b> (Stop: <code>{sl_px}</code>)
-                            </div>
-                            """,
-                            unsafe_allow_html=True,
-                        )
 
-                st.session_state["telem_filter"] = st.radio(
-                    "Filter View",
-                    ["All Markets", "Boom & Crash [M1 Action Px]", "Major Forex [H1 Action Px]"],
-                    horizontal=True,
-                    index=["All Markets", "Boom & Crash [M1 Action Px]", "Major Forex [H1 Action Px]"].index(
-                        st.session_state.get("telem_filter", "All Markets")
-                    ),
-                )
+                f_col, p_col = st.columns([3, 1.35])
+                with f_col:
+                    st.session_state["telem_filter"] = st.radio(
+                        "Filter View",
+                        ["All Markets", "Boom & Crash [M1 Action Px]", "Major Forex [H1 Action Px]"],
+                        horizontal=True,
+                        index=["All Markets", "Boom & Crash [M1 Action Px]", "Major Forex [H1 Action Px]"].index(
+                            st.session_state.get("telem_filter", "All Markets")
+                        ),
+                    )
+                with p_col:
+                    btn_label = (
+                        f"📐 Aligned PIPS ({len(aligned_signals)})"
+                        if aligned_signals
+                        else "📐 PIPS Calculator (0 Aligned)"
+                    )
+                    with st.popover(btn_label, use_container_width=True):
+                        if aligned_signals:
+                            for sym, info in aligned_signals:
+                                act = info.get("action")
+                                entry_px = info.get("action_price", info.get("rec_entry"))
+                                tp1_p = info.get("tp1_pips", 0.0)
+                                tp2_p = info.get("tp2_pips", 0.0)
+                                tp3_p = info.get("tp3_pips", 0.0)
+                                sl_p = info.get("sl_pips", 0.0)
+                                tp1_px = info.get("rec_tp1_price", 0.0)
+                                tp2_px = info.get("rec_tp2_price", 0.0)
+                                tp3_px = info.get("rec_tp3_price", 0.0)
+                                sl_px = info.get("rec_sl_price", 0.0)
+                                st.markdown(
+                                    f"""
+                                    <div class="pips-card">
+                                        📐 <b>PIPS — {sym} ALIGNED ({act} @ Entry {entry_px})</b><br>
+                                        Since <b>{sym}</b> is aligned, from Entry <b>{entry_px}</b>:<br>
+                                        • <b>1st TP</b>: <b>{tp1_p} PIPS</b> (<code>{tp1_px}</code>)<br>
+                                        • <b>2nd TP</b>: <b>{tp2_p} PIPS</b> (<code>{tp2_px}</code>)<br>
+                                        • <b>3rd TP</b>: <b>{tp3_p} PIPS</b> (<code>{tp3_px}</code>)<br>
+                                        • If <b>Loss (SL)</b>: <b>{sl_p} PIPS</b> (<code>{sl_px}</code>)
+                                    </div>
+                                    """,
+                                    unsafe_allow_html=True,
+                                )
+                        else:
+                            st.caption("No symbol is aligned BUY/SELL right now. Once aligned, 1st TP, 2nd TP, 3rd TP, and Loss PIPS appear here.")
+
                 rows = []
                 for sym, info in telem.items():
                     etf = info.get("entry_tf", "M1")
