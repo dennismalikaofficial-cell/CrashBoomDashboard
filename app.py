@@ -356,7 +356,7 @@ with st.sidebar:
             )
         with s2:
             st.session_state["cfg_h1_tp_rr"] = st.number_input(
-                "Target R:R", min_value=0.5, max_value=10.0, value=float(st.session_state["cfg_h1_tp_rr"]), step=0.25
+                "2nd TP R:R", min_value=0.5, max_value=10.0, value=float(st.session_state["cfg_h1_tp_rr"]), step=0.25
             )
         st.session_state["cfg_trail_sl_on"] = st.toggle(
             "Trailing Profit Lock ($)", value=st.session_state["cfg_trail_sl_on"]
@@ -485,6 +485,19 @@ def render_live_dashboard():
             background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;
             padding: 4px 11px; border-radius: 999px; font-size: 0.84rem; font-weight: 600;
         }}
+        .pips-card {{
+            background: linear-gradient(90deg, #ecfdf5 0%, #eff6ff 100%);
+            border-left: 5px solid #059669;
+            border-top: 1px solid #a7f3d0;
+            border-right: 1px solid #bfdbfe;
+            border-bottom: 1px solid #bfdbfe;
+            border-radius: 10px;
+            padding: 12px 16px;
+            margin-bottom: 10px;
+            color: #0f172a;
+            font-size: 0.92rem;
+            line-height: 1.55;
+        }}
         </style>
         <div class="hero-banner">
             <div class="hero-title">⚡ Malika Pure Action Price Edge</div>
@@ -562,6 +575,38 @@ def render_live_dashboard():
         with tab_live:
             telem = payload.get("symbol_telemetry", {})
             if telem:
+                # Show PIPS announcement banner for every aligned BUY/SELL setup
+                aligned_signals = [
+                    (sym, info)
+                    for sym, info in telem.items()
+                    if info.get("action") in ("BUY", "SELL")
+                ]
+                if aligned_signals:
+                    for sym, info in aligned_signals:
+                        act = info.get("action")
+                        entry_px = info.get("action_price", info.get("rec_entry"))
+                        tp1_p = info.get("tp1_pips", 0.0)
+                        tp2_p = info.get("tp2_pips", 0.0)
+                        tp3_p = info.get("tp3_pips", 0.0)
+                        sl_p = info.get("sl_pips", 0.0)
+                        tp1_px = info.get("rec_tp1_price", 0.0)
+                        tp2_px = info.get("rec_tp2_price", 0.0)
+                        tp3_px = info.get("rec_tp3_price", 0.0)
+                        sl_px = info.get("rec_sl_price", 0.0)
+                        st.markdown(
+                            f"""
+                            <div class="pips-card">
+                                📐 <b>PIPS ALERT — {sym} ALIGNED ({act} @ Action Px {entry_px})</b><br>
+                                Since <b>{sym}</b> is aligned, from Entry <b>{entry_px}</b>:<br>
+                                • To reach <b>1st TP</b>: <b>{tp1_p} PIPS</b> (Target: <code>{tp1_px}</code>) &nbsp;|&nbsp;
+                                • <b>2nd TP</b>: <b>{tp2_p} PIPS</b> (Target: <code>{tp2_px}</code>) &nbsp;|&nbsp;
+                                • <b>3rd TP</b>: <b>{tp3_p} PIPS</b> (Target: <code>{tp3_px}</code>) &nbsp;|&nbsp;
+                                • If <b>Loss (SL)</b>: <b>{sl_p} PIPS</b> (Stop: <code>{sl_px}</code>)
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+
                 st.session_state["telem_filter"] = st.radio(
                     "Filter View",
                     ["All Markets", "Boom & Crash [M1 Action Px]", "Major Forex [H1 Action Px]"],
@@ -589,8 +634,12 @@ def render_live_dashboard():
                             "Confidence": info.get("confidence"),
                             "Rank Score": info.get("trend_rank_score", 0.0),
                             "Action Px": info.get("action_price", info.get("rec_entry")),
+                            "1st TP Pips": info.get("tp1_pips", 0.0),
+                            "2nd TP Pips": info.get("tp2_pips", 0.0),
+                            "3rd TP Pips": info.get("tp3_pips", 0.0),
+                            "Loss (SL) Pips": info.get("sl_pips", 0.0),
                             "Rec SL": info.get("rec_sl_price"),
-                            "Rec TP": info.get("rec_tp_price"),
+                            "Rec TP (2nd)": info.get("rec_tp_price"),
                             "Lot": info.get("effective_lot"),
                         }
                     )
