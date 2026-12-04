@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import pandas as pd
 import requests
 import streamlit as st
@@ -16,8 +16,8 @@ ALL_BOOM_CRASH = [
 ]
 
 MAJOR_FOREX_PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF"]
+CURRENCIES = ["USD", "EUR", "GBP", "JPY", "CHF"]
 
-# Unified Daily Schedule: Boom & Crash + Major Forex (Pure Action Price)
 FALLBACK_WEEKLY_SCHEDULE = {
     "Monday": ["Boom 1000 Index", "Crash 1000 Index", "EURUSD", "GBPUSD"],
     "Tuesday": ["Boom 500 Index", "Crash 500 Index", "USDJPY", "USDCHF"],
@@ -49,6 +49,20 @@ for k, v in {
     "cfg_pick_cadence": "HOURLY",
     "cfg_pick_count": 2,
     "cfg_use_schedule": True,
+    "cfg_news_on": True,
+    "cfg_news_pre_min": 60,
+    "cfg_news_post_min": 15,
+    "cfg_news_block_bc": False,
+    "cfg_news_events": [
+        {
+            "id": "ev_15m",
+            "currency": "USD",
+            "title": "High-Impact USD News",
+            "time_hhmm": (datetime.now() + timedelta(minutes=15)).strftime("%H:%M"),
+            "impact": "HIGH",
+            "enabled": False,
+        }
+    ],
     "cfg_htf_trend_on": True,
     "cfg_htf_primary": "H1",
     "cfg_htf_confirm_h4_d1": True,
@@ -91,6 +105,8 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         "auto_pick_enabled": "cfg_auto_pick",
         "trend_only_pick": "cfg_trend_only_pick",
         "use_daily_schedule": "cfg_use_schedule",
+        "news_guard_enabled": "cfg_news_on",
+        "news_block_boom_crash": "cfg_news_block_bc",
         "htf_trend_enabled": "cfg_htf_trend_on",
         "htf_confirm_h4_d1": "cfg_htf_confirm_h4_d1",
         "m1_pullback_filter": "cfg_m1_pullback_filter",
@@ -100,6 +116,13 @@ def hydrate_from_payload(payload: dict, force: bool = False):
     for p_key, s_key in bool_map.items():
         if p_key in payload:
             st.session_state[s_key] = bool(payload[p_key])
+
+    if "news_pre_lock_minutes" in payload:
+        st.session_state["cfg_news_pre_min"] = max(1, int(payload["news_pre_lock_minutes"]))
+    if "news_post_lock_minutes" in payload:
+        st.session_state["cfg_news_post_min"] = max(0, int(payload["news_post_lock_minutes"]))
+    if isinstance(payload.get("news_events"), list) and payload["news_events"]:
+        st.session_state["cfg_news_events"] = list(payload["news_events"])
 
     if payload.get("auto_pick_cadence") in ("MINUTE", "HOURLY", "DAILY"):
         st.session_state["cfg_pick_cadence"] = payload["auto_pick_cadence"]
@@ -181,6 +204,11 @@ def push_mode_settings(
             "force_repick": bool(force_repick),
             "use_daily_schedule": bool(st.session_state["cfg_use_schedule"]),
             "use_session_window": False,
+            "news_guard_enabled": bool(st.session_state["cfg_news_on"]),
+            "news_pre_lock_minutes": int(st.session_state["cfg_news_pre_min"]),
+            "news_post_lock_minutes": int(st.session_state["cfg_news_post_min"]),
+            "news_block_boom_crash": bool(st.session_state["cfg_news_block_bc"]),
+            "news_events": list(st.session_state["cfg_news_events"]),
             "htf_trend_enabled": bool(st.session_state["cfg_htf_trend_on"]),
             "htf_primary": st.session_state["cfg_htf_primary"],
             "htf_confirm_h4_d1": bool(st.session_state["cfg_htf_confirm_h4_d1"]),
@@ -258,6 +286,121 @@ with st.sidebar:
             )
         except Exception as exc:
             st.error(f"Toggle update failed: {exc}")
+
+    with st.popover("📰 Forex News Guard", use_container_width=True):
+        st.session_state["cfg_news_on"] = st.toggle(
+            "Enable Forex News Lockout", value=st.session_state["cfg_news_on"]
+        )
+        n1, n2 = st.columns(2)
+        with n1:
+            st.session_state["cfg_news_pre_min"] = st.number_input(
+                "Lock Before (min)", min_value=1, max_value=240, value=int(st.session_state["cfg_news_pre_min"]), step=5
+            )
+        with n2:
+            st.session_state["cfg_news_post_min"] = st.number_input(
+                "Lock After (min)", min_value=0, max_value=120, value=int(st.session_state["cfg_news_post_min"]), step=5
+            )
+        st.session_state["cfg_news_block_bc"] = st.toggle(
+            "Also Pause Boom/Crash During News", value=st.session_state["cfg_news_block_bc"]
+        )
+
+        st.divider()
+        st.markdown("**Quick-Arm Test Alert**")
+        q_col1, q_col2 = st.columns(2)
+        with q_col1:
+            if st.button("⏱️ Test 15m Alert", use_container_width=True):
+                t_15 = (datetime.now() + timedelta(minutes=15)).strftime("%H:%M")
+                st.session_state["cfg_news_events"] = [
+                    {
+                        "id": "test_15m",
+                        "currency": "USD",
+                        "title": "USD News (15m Window)",
+                        "time_hhmm": t_15,
+                        "impact": "HIGH",
+                        "enabled": True,
+                    }
+                ]
+                try:
+                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                    st.success(f"Armed 15m USD alert for {t_15}")
+                except Exception as exc:
+                    st.error(f"Failed: {exc}")
+        with q_col2:
+            if st.button("⏱️ Test 1h Alert", use_container_width=True):
+                t_60 = (datetime.now() + timedelta(minutes=60)).strftime("%H:%M")
+                st.session_state["cfg_news_events"] = [
+                    {
+                        "id": "test_60m",
+                        "currency": "GBP",
+                        "title": "GBP News (1h Window)",
+                        "time_hhmm": t_60,
+                        "impact": "HIGH",
+                        "enabled": True,
+                    }
+                ]
+                try:
+                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                    st.success(f"Armed 1h GBP alert for {t_60}")
+                except Exception as exc:
+                    st.error(f"Failed: {exc}")
+
+        st.divider()
+        st.markdown("**Add Custom News Event**")
+        new_ccy = st.selectbox("Currency", CURRENCIES, index=0)
+        new_title = st.text_input("Event Name", value="NFP / CPI / Rate Decision")
+        new_time = st.text_input("Event Time (HH:MM, 24h)", value=(datetime.now() + timedelta(minutes=15)).strftime("%H:%M"))
+        new_active = st.checkbox("Active Now", value=True)
+
+        if st.button("➕ Save News Event & Sync", use_container_width=True):
+            ev_list = list(st.session_state.get("cfg_news_events") or [])
+            ev_list.append(
+                {
+                    "id": f"ev_{int(datetime.now().timestamp())}",
+                    "currency": new_ccy,
+                    "title": new_title.strip() or f"{new_ccy} News",
+                    "time_hhmm": new_time.strip(),
+                    "impact": "HIGH",
+                    "enabled": bool(new_active),
+                }
+            )
+            st.session_state["cfg_news_events"] = ev_list
+            try:
+                push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                fetch_status(
+                    bridge_url, bridge_secret, st.session_state["cfg_symbols"], st.session_state["cfg_use_schedule"], req_timeout, force_hydrate=True
+                )
+                st.success("News event saved")
+            except Exception as exc:
+                st.error(f"Save failed: {exc}")
+
+        st.divider()
+        st.markdown("**Scheduled Events**")
+        updated_events = []
+        for idx, ev in enumerate(st.session_state.get("cfg_news_events") or []):
+            en = st.checkbox(
+                f"{ev.get('currency', 'USD')} @ {ev.get('time_hhmm', '--:--')} — {ev.get('title', 'News')}",
+                value=bool(ev.get("enabled", True)),
+                key=f"news_ev_en_{idx}_{ev.get('id', idx)}",
+            )
+            updated_events.append({**ev, "enabled": en})
+        st.session_state["cfg_news_events"] = updated_events
+
+        c_ev1, c_ev2 = st.columns(2)
+        with c_ev1:
+            if st.button("Apply News Guard", use_container_width=True):
+                try:
+                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                    st.success("News guard updated")
+                except Exception as exc:
+                    st.error(f"Failed: {exc}")
+        with c_ev2:
+            if st.button("Clear Events", use_container_width=True):
+                st.session_state["cfg_news_events"] = []
+                try:
+                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                    st.success("Cleared")
+                except Exception as exc:
+                    st.error(f"Failed: {exc}")
 
     with st.popover("🔄 Unified Schedule & Top Priorities", use_container_width=True):
         st.session_state["cfg_auto_pick"] = st.toggle(
@@ -447,6 +590,8 @@ def render_live_dashboard():
     live_fx_auto = payload.get("forex_auto_enabled", st.session_state["cfg_fx_auto"]) if payload else st.session_state["cfg_fx_auto"]
     live_pick = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"]) if payload else st.session_state["cfg_auto_pick"]
     live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"]) if payload else st.session_state["cfg_use_schedule"]
+    live_news_on = payload.get("news_guard_enabled", st.session_state["cfg_news_on"]) if payload else st.session_state["cfg_news_on"]
+    news_status = payload.get("news_status", {}) if payload else {}
     live_htf_on = payload.get("htf_trend_enabled", st.session_state["cfg_htf_trend_on"]) if payload else st.session_state["cfg_htf_trend_on"]
     live_h1_sl_tp = payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"]) if payload else st.session_state["cfg_h1_sl_tp_on"]
     live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"]) if payload else st.session_state["cfg_trail_sl_on"]
@@ -486,6 +631,15 @@ def render_live_dashboard():
             background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;
             padding: 4px 11px; border-radius: 999px; font-size: 0.84rem; font-weight: 600;
         }}
+        .news-alert-banner {{
+            background: linear-gradient(90deg, #7f1d1d 0%, #991b1b 60%, #b45309 100%);
+            border: 1px solid #fca5a5;
+            border-radius: 10px;
+            padding: 12px 16px;
+            color: #ffffff;
+            font-weight: 700;
+            margin-bottom: 12px;
+        }}
         .pips-card {{
             background: linear-gradient(90deg, #ecfdf5 0%, #eff6ff 100%);
             border-left: 5px solid #059669;
@@ -510,10 +664,22 @@ def render_live_dashboard():
         unsafe_allow_html=True,
     )
 
+    if news_status.get("any_active") and news_status.get("banner_text"):
+        st.markdown(
+            f'<div class="news-alert-banner">🚨 {news_status["banner_text"]}</div>',
+            unsafe_allow_html=True,
+        )
+
     sync_label = st.session_state.get("last_sync_time") or datetime.now().strftime("%H:%M:%S")
+    news_detail = (
+        f"LOCKED: {', '.join(news_status.get('blocked_currencies', []))}"
+        if news_status.get("any_active")
+        else f"{st.session_state['cfg_news_pre_min']}m Guard"
+    )
     pills_markup = (
         '<div class="status-strip">'
         + pill_html("Auto Mode", bool(live_auto), "Action Px", accent="amber")
+        + pill_html("News Guard", bool(live_news_on), news_detail, accent="amber" if news_status.get("any_active") else "emerald")
         + pill_html("Major FX H1", bool(live_fx_auto), "4 Pairs", accent="emerald")
         + pill_html("Top Priorities", bool(live_pick), f"Top {st.session_state['cfg_pick_count']}", accent="amber")
         + pill_html("Unified Schedule", bool(live_rot), datetime.now().strftime("%a"), accent="emerald")
@@ -590,9 +756,9 @@ def render_live_dashboard():
                     )
                 with p_col:
                     btn_label = (
-                        f"📐 Aligned PIPS ({len(aligned_signals)})"
+                        f"📐 Aligned PIPS / TP / SL ({len(aligned_signals)})"
                         if aligned_signals
-                        else "📐 PIPS Calculator (0 Aligned)"
+                        else "📐 PIPS / TP / SL (0 Aligned)"
                     )
                     with st.popover(btn_label, use_container_width=True):
                         if aligned_signals:
@@ -610,18 +776,17 @@ def render_live_dashboard():
                                 st.markdown(
                                     f"""
                                     <div class="pips-card">
-                                        📐 <b>PIPS — {sym} ALIGNED ({act} @ Entry {entry_px})</b><br>
-                                        Since <b>{sym}</b> is aligned, from Entry <b>{entry_px}</b>:<br>
-                                        • <b>1st TP</b>: <b>{tp1_p} PIPS</b> (<code>{tp1_px}</code>)<br>
-                                        • <b>2nd TP</b>: <b>{tp2_p} PIPS</b> (<code>{tp2_px}</code>)<br>
-                                        • <b>3rd TP</b>: <b>{tp3_p} PIPS</b> (<code>{tp3_px}</code>)<br>
-                                        • If <b>Loss (SL)</b>: <b>{sl_p} PIPS</b> (<code>{sl_px}</code>)
+                                        📐 <b>{sym} ALIGNED ({act} @ Entry {entry_px})</b><br>
+                                        • <b>1st TP</b>: <code>{tp1_px}</code> (<b>+{tp1_p} PIPS</b>)<br>
+                                        • <b>2nd TP</b>: <code>{tp2_px}</code> (<b>+{tp2_p} PIPS</b>)<br>
+                                        • <b>3rd TP</b>: <code>{tp3_px}</code> (<b>+{tp3_p} PIPS</b>)<br>
+                                        • <b>Stop Loss (SL)</b>: <code>{sl_px}</code> (<b>-{sl_p} PIPS</b>)
                                     </div>
                                     """,
                                     unsafe_allow_html=True,
                                 )
                         else:
-                            st.caption("No symbol is aligned BUY/SELL right now. Once aligned, 1st TP, 2nd TP, 3rd TP, and Loss PIPS appear here.")
+                            st.caption("No symbol is aligned BUY/SELL right now. Once aligned, Entry, 1st/2nd/3rd TP, and SL (with PIPS) appear here.")
 
                 rows = []
                 for sym, info in telem.items():
@@ -642,12 +807,14 @@ def render_live_dashboard():
                             "Confidence": info.get("confidence"),
                             "Rank Score": info.get("trend_rank_score", 0.0),
                             "Action Px": info.get("action_price", info.get("rec_entry")),
+                            "1st TP": info.get("rec_tp1_price"),
                             "1st TP Pips": info.get("tp1_pips", 0.0),
+                            "2nd TP": info.get("rec_tp2_price"),
                             "2nd TP Pips": info.get("tp2_pips", 0.0),
+                            "3rd TP": info.get("rec_tp3_price"),
                             "3rd TP Pips": info.get("tp3_pips", 0.0),
+                            "SL": info.get("rec_sl_price"),
                             "Loss (SL) Pips": info.get("sl_pips", 0.0),
-                            "Rec SL": info.get("rec_sl_price"),
-                            "Rec TP (2nd)": info.get("rec_tp_price"),
                             "Lot": info.get("effective_lot"),
                         }
                     )
