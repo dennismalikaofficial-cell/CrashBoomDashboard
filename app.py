@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import re
 import pandas as pd
 import requests
 import streamlit as st
@@ -43,12 +44,18 @@ for k, v in {
     "last_payload": None,
     "last_sync_time": None,
     "last_alert_response": None,
-    "alert_phone_number": "",
-    "alert_wa_phone": "",
-    "alert_sms_phone": "",
-    "selected_pips_symbol": "GOLD",
-    "selected_sr_symbol": "GOLD",
+    "alert_phones_raw": "",
+    "alert_webhook_url": "",
+    "alert_wa_token": "",
+    "alert_wa_phone_id": "",
+    "selected_pips_symbol": "Boom 1000 Index",
+    "selected_sr_symbol": "Boom 500 Index",
     "selected_sr_tf": "Combined MTF",
+    "show_pips_section": False,
+    "show_sr_section": False,
+    "show_alert_section": False,
+    "show_positions_section": False,
+    "show_logs_ledger_section": False,
     "cfg_hydrated": False,
     "cfg_auto_mode": False,
     "cfg_auto_refresh": True,
@@ -100,6 +107,53 @@ def pill_html(label: str, is_on: bool, detail: str = "", accent: str = "emerald"
     cls = f"pill-on-{accent}" if is_on else "pill-off"
     icon = "⚡" if (is_on and accent == "amber") else ("🟢" if is_on else "⚪")
     return f'<span class="{cls}">{icon} {label}: {state_txt}</span>'
+
+
+def parse_phone_numbers(raw_text: str, uploaded_file=None) -> list[str]:
+    chunks = []
+    if raw_text:
+        chunks.append(raw_text)
+    if uploaded_file is not None:
+        try:
+            content = uploaded_file.getvalue().decode("utf-8", errors="ignore")
+            chunks.append(content)
+        except Exception:
+            pass
+
+    joined = "\n".join(chunks)
+    tokens = re.split(r"[\s,;\t\r\n]+", joined)
+    cleaned: list[str] = []
+    seen = set()
+    for tok in tokens:
+        t = re.sub(r"[^\d+]", "", tok.strip())
+        digits_only = re.sub(r"\D", "", t)
+        if len(digits_only) >= 7:
+            normalized = f"+{digits_only}" if t.startswith("+") else digits_only
+            if normalized not in seen:
+                seen.add(normalized)
+                cleaned.append(normalized)
+    return cleaned
+
+
+def build_default_alert_message(symbol: str, info: dict) -> str:
+    action = str(info.get("action") or "WAIT").upper()
+    entry_px = info.get("action_price", info.get("rec_entry", "-"))
+    sl_px = info.get("rec_sl_price", "-")
+    sl_pips = info.get("sl_pips", 0)
+    tp1_px = info.get("rec_tp1_price", "-")
+    tp1_pips = info.get("tp1_pips", 0)
+    tp2_px = info.get("rec_tp2_price", "-")
+    tp2_pips = info.get("tp2_pips", 0)
+    tp3_px = info.get("rec_tp3_price", "-")
+    tp3_pips = info.get("tp3_pips", 0)
+    return (
+        f"⚡ {symbol} | {action}\n"
+        f"Entry: {entry_px}\n"
+        f"SL: {sl_px} (-{sl_pips} pips)\n"
+        f"TP1: {tp1_px} (+{tp1_pips} pips)\n"
+        f"TP2: {tp2_px} (+{tp2_pips} pips)\n"
+        f"TP3: {tp3_px} (+{tp3_pips} pips)"
+    )
 
 
 def normalize_state_payload(raw: dict) -> dict:
@@ -268,57 +322,161 @@ def push_mode_settings(
         return r.json()
 
 
-def trigger_pips_alert(
+def dispatch_bulk_pips_alert(
     bridge_url: str,
     bridge_secret: str,
     symbol: str,
     channel: str,
-    phone_number: str,
+    phones: list[str],
     custom_message: str,
+    telem_info: dict,
     timeout: int,
-    wa_phone: str = "",
-    sms_phone: str = "",
+    webhook_url: str = "",
+    wa_token: str = "",
+    wa_phone_id: str = "",
 ) -> dict:
-    clean_phone = (phone_number or "").strip()
-    if not clean_phone and not (wa_phone or "").strip() and not (sms_phone or "").strip():
+    if not phones:
         res_err = {
             "ok": False,
-            "error": "Enter a recipient phone number with country code (e.g. +255...) before sending.",
+            "error": "Add at least 1 phone number (1 to 1,000+ supported) before sending.",
             "symbol": symbol,
             "channel": channel,
+            "total_phones": 0,
+            "sent_count": 0,
+            "failed_count": 0,
+            "results": [],
         }
         st.session_state["last_alert_response"] = res_err
         return res_err
 
-    r = requests.post(
-        f"{bridge_url.rstrip('/')}/send_pips_alert",
-        json={
-            "secret": bridge_secret,
-            "symbol": symbol,
-            "channel": channel,
-            "phone_number": clean_phone,
-            "whatsapp_phone": (wa_phone or "").strip(),
-            "sms_phone": (sms_phone or "").strip(),
-            "custom_message": custom_message,
-        },
-        timeout=timeout,
-    )
-    res_json = r.json()
-    st.session_state["last_alert_response"] = res_json
-    return res_json
+    msg_text = (custom_message or "").strip() or build_default_alert_message(symbol, telem_info or {})
+    per_phone_results = []
+    sent_count = 0
+    failed_count = 0
+    bridge_gateway_missing = False
+
+    for phone in phones:
+        one_ok = False
+        one_detail = ""
+        try:
+            r = requests.post(
+                f"{bridge_url.rstrip('/')}/send_pips_alert",
+                json={
+                    "secret": bridge_secret,
+                    "symbol": symbol,
+                    "channel": channel,
+                    "phone_number": phone,
+                    "custom_message": msg_text,
+                },
+                timeout=timeout,
+            )
+            data = r.json() if r.content else {}
+            if data.get("ok"):
+                one_ok = True
+                one_detail = "Sent via bridge"
+            else:
+                one_detail = data.get("error") or str(data.get("results") or "Bridge rejected")
+                if "not configured" in one_detail.lower():
+                    bridge_gateway_missing = True
+        except Exception as exc:
+            one_detail = f"Bridge request error: {exc}"
+
+        # Direct client fallback if user supplied Webhook or Meta WhatsApp credentials in app.py
+        if not one_ok and (webhook_url.strip() or (wa_token.strip() and wa_phone_id.strip())):
+            try:
+                if webhook_url.strip():
+                    wr = requests.post(
+                        webhook_url.strip(),
+                        json={
+                            "symbol": symbol,
+                            "channel": channel,
+                            "phone_number": phone,
+                            "message": msg_text,
+                            "timestamp": datetime.now().isoformat(),
+                        },
+                        timeout=timeout,
+                    )
+                    if 200 <= wr.status_code < 300:
+                        one_ok = True
+                        one_detail = f"Sent via webhook ({wr.status_code})"
+                    else:
+                        one_detail = f"Webhook status {wr.status_code}"
+                elif wa_token.strip() and wa_phone_id.strip() and channel in ("BOTH", "WHATSAPP"):
+                    wa_r = requests.post(
+                        f"https://graph.facebook.com/v20.0/{wa_phone_id.strip()}/messages",
+                        headers={
+                            "Authorization": f"Bearer {wa_token.strip()}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "messaging_product": "whatsapp",
+                            "to": phone.lstrip("+"),
+                            "type": "text",
+                            "text": {"body": msg_text},
+                        },
+                        timeout=timeout,
+                    )
+                    if 200 <= wa_r.status_code < 300:
+                        one_ok = True
+                        one_detail = "Sent via WhatsApp Cloud API"
+                    else:
+                        one_detail = f"WhatsApp API status {wa_r.status_code}: {wa_r.text[:160]}"
+            except Exception as exc:
+                one_detail = f"Direct gateway error: {exc}"
+
+        if one_ok:
+            sent_count += 1
+        else:
+            failed_count += 1
+
+        per_phone_results.append({"phone": phone, "ok": one_ok, "detail": one_detail})
+
+    summary_err = ""
+    if failed_count > 0:
+        if bridge_gateway_missing and not webhook_url.strip() and not (wa_token.strip() and wa_phone_id.strip()):
+            summary_err = (
+                f"Sent {sent_count}/{len(phones)} — {failed_count} failed because no WhatsApp/SMS gateway is configured on the bridge or in Gateway Settings below."
+            )
+        else:
+            summary_err = f"Sent {sent_count}/{len(phones)} ({failed_count} failed)."
+
+    res_out = {
+        "ok": sent_count > 0 and failed_count == 0,
+        "partial": sent_count > 0 and failed_count > 0,
+        "error": summary_err,
+        "symbol": symbol,
+        "channel": channel,
+        "total_phones": len(phones),
+        "sent_count": sent_count,
+        "failed_count": failed_count,
+        "message": msg_text,
+        "results": per_phone_results,
+    }
+    st.session_state["last_alert_response"] = res_out
+    return res_out
 
 
 def render_alert_feedback(res_json: dict | None):
     if not res_json:
         return
+    total_p = res_json.get("total_phones", 0)
+    sent_p = res_json.get("sent_count", 0)
     if res_json.get("ok"):
-        st.success(f"Sent {res_json.get('symbol', '')} via {res_json.get('channel', '')}")
+        st.success(f"Sent {res_json.get('symbol', '')} ({res_json.get('channel', '')}) to {sent_p}/{total_p} recipient(s).")
+    elif res_json.get("partial"):
+        st.warning(res_json.get("error") or f"Partial delivery: {sent_p}/{total_p} sent.")
     else:
-        st.warning(res_json.get("error") or "Message did not send — check phone number & gateway configuration.")
+        st.error(res_json.get("error") or "Message delivery failed.")
+
     if res_json.get("message"):
         st.code(res_json["message"], language="text")
-    if res_json.get("results"):
-        st.json(res_json["results"])
+
+    results_list = res_json.get("results") or []
+    if results_list:
+        preview_df = pd.DataFrame(results_list[:50])
+        st.dataframe(preview_df, use_container_width=True, hide_index=True)
+        if len(results_list) > 50:
+            st.caption(f"Showing first 50 of {len(results_list)} delivery results.")
 
 
 def render_pips_breakdown_panel(symbol: str, info: dict):
@@ -457,46 +615,6 @@ with st.sidebar:
             )
         except Exception as exc:
             st.error(f"Toggle update failed: {exc}")
-
-    with st.popover("📱 WhatsApp & SMS Pips Alert", use_container_width=True):
-        st.session_state["alert_phone_number"] = st.text_input(
-            "Recipient Phone Number (with country code)",
-            value=st.session_state["alert_phone_number"],
-            placeholder="+255712345678",
-            key="side_alert_phone_input",
-        )
-        alert_sym = st.selectbox(
-            "Symbol",
-            options=ALL_ALERT_SYMBOLS,
-            index=ALL_ALERT_SYMBOLS.index("GOLD"),
-            key="alert_sym_select",
-        )
-        alert_chan = st.selectbox(
-            "Channel",
-            options=["BOTH", "WHATSAPP", "SMS"],
-            index=0,
-            key="alert_chan_select",
-        )
-        custom_alert_txt = st.text_area(
-            "Custom Message (optional — leave blank for live Pips/Entry/TP/SL)",
-            value="",
-            height=90,
-            key="alert_custom_text",
-        )
-        if st.button("📤 Send Pips Alert", use_container_width=True, key="btn_send_pips_alert_side"):
-            try:
-                res_json = trigger_pips_alert(
-                    bridge_url=bridge_url,
-                    bridge_secret=bridge_secret,
-                    symbol=alert_sym,
-                    channel=alert_chan,
-                    phone_number=st.session_state["alert_phone_number"],
-                    custom_message=custom_alert_txt,
-                    timeout=req_timeout,
-                )
-                render_alert_feedback(res_json)
-            except Exception as exc:
-                st.error(f"Alert error: {exc}")
 
     with st.popover("📰 Forex News Guard", use_container_width=True):
         st.session_state["cfg_news_on"] = st.toggle(
@@ -821,6 +939,7 @@ def render_live_dashboard():
     st.markdown(
         f"""
         <style>
+        .block-container {{ padding-top: 2.4rem !important; }}
         .hero-banner {{
             background: {hero_grad};
             border: 1px solid {border_glow};
@@ -829,8 +948,8 @@ def render_live_dashboard():
             color: #ffffff;
             margin-bottom: 12px;
         }}
-        .hero-title {{ font-size: 1.65rem; font-weight: 800; margin: 0; }}
-        .hero-sub {{ font-size: 0.88rem; opacity: 0.92; margin-top: 4px; }}
+        .hero-title {{ font-size: 1.55rem; font-weight: 800; margin: 0; color: #ffffff; }}
+        .hero-sub {{ font-size: 0.88rem; opacity: 0.94; margin-top: 4px; color: #f8fafc; }}
         .status-strip {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }}
         .pill-on-emerald {{
             background: #dcfce7; color: #065f46; border: 1px solid #34d399;
@@ -841,7 +960,7 @@ def render_live_dashboard():
             padding: 4px 12px; border-radius: 999px; font-size: 0.84rem; font-weight: 700;
         }}
         .pill-off {{
-            background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1;
+            background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1;
             padding: 4px 11px; border-radius: 999px; font-size: 0.84rem; font-weight: 600;
         }}
         .news-alert-banner {{
@@ -940,7 +1059,7 @@ def render_live_dashboard():
     with m4:
         st.metric("Open Positions", len(open_trades))
 
-    # Live Action-Price Signals & Pips Targets
+    # 1. Live Action-Price Signals Table
     st.markdown("### 🎯 Live Action-Price Signals & Pips Targets")
     filter_choice = st.radio(
         "Filter View",
@@ -981,73 +1100,124 @@ def render_live_dashboard():
 
     if rows:
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-
-        # Dedicated Pips button bar for Entry, SL, TP 1, 2, 3
-        st.markdown("**📐 Pips Breakdown Button (Entry, SL, TP 1, 2, 3)**")
-        pips_cols = st.columns(min(len(rows), 6))
-        for idx, r_item in enumerate(rows[:6]):
-            p_sym = r_item["Symbol"]
-            with pips_cols[idx % len(pips_cols)]:
-                if st.button(f"📏 Pips: {p_sym}", key=f"btn_pips_{p_sym}_{idx}", use_container_width=True):
-                    st.session_state["selected_pips_symbol"] = p_sym
-
-        pips_sym = st.session_state.get("selected_pips_symbol")
-        if pips_sym not in telem and rows:
-            pips_sym = rows[0]["Symbol"]
-        if pips_sym in telem and isinstance(telem[pips_sym], dict):
-            render_pips_breakdown_panel(pips_sym, telem[pips_sym])
     else:
         st.info("No telemetry rows yet — click Sync Now once MT5 market quotes are active.")
 
-    # Multi-Timeframe Support & Resistance (S1-S3 / R1-R3 + Strength)
-    st.markdown("### 📊 Multi-Timeframe Support & Resistance (S1–S3 / R1–R3)")
-    sr_choices = available_syms if available_syms else ALL_ALERT_SYMBOLS
-    default_sr_idx = sr_choices.index(st.session_state["selected_sr_symbol"]) if st.session_state.get("selected_sr_symbol") in sr_choices else 0
-    sr_c_sel, sr_c_tf = st.columns([2, 2])
-    with sr_c_sel:
-        chosen_sr_sym = st.selectbox("Select Symbol for S/R Levels", options=sr_choices, index=default_sr_idx, key="sr_sym_select")
-        st.session_state["selected_sr_symbol"] = chosen_sr_sym
-    with sr_c_tf:
-        tf_opts = ["Combined MTF", "M1", "H1", "H4", "D1"]
-        tf_idx = tf_opts.index(st.session_state["selected_sr_tf"]) if st.session_state.get("selected_sr_tf") in tf_opts else 0
-        chosen_sr_tf = st.selectbox("Select Timeframe", options=tf_opts, index=tf_idx, key="sr_tf_select")
-        st.session_state["selected_sr_tf"] = chosen_sr_tf
+    all_sym_choices = list(dict.fromkeys(available_syms + ALL_ALERT_SYMBOLS))
 
-    if chosen_sr_sym in telem and isinstance(telem[chosen_sr_sym], dict):
-        render_sr_levels_panel(chosen_sr_sym, telem[chosen_sr_sym], chosen_sr_tf)
-    else:
-        st.caption("Sync live quotes to view Support & Resistance levels.")
+    # 2. Pips Breakdown Section (Single Button Toggle + Pair/Symbol Selector)
+    st.divider()
+    pips_btn_label = "📏 Hide Pips Breakdown" if st.session_state["show_pips_section"] else "📏 Show Pips Breakdown (Choose Any Pair / Symbol)"
+    if st.button(pips_btn_label, key="toggle_pips_btn"):
+        st.session_state["show_pips_section"] = not st.session_state["show_pips_section"]
 
-    # Quick WhatsApp & SMS Pips Alert Bar on Main Canvas
-    with st.expander("📲 Quick WhatsApp & Normal SMS Pips Alert", expanded=bool(st.session_state.get("last_alert_response"))):
-        qa_phone, qa_sym, qa_ch = st.columns([2, 2, 1])
-        with qa_phone:
-            st.session_state["alert_phone_number"] = st.text_input(
-                "Phone Number (with country code)",
-                value=st.session_state["alert_phone_number"],
-                placeholder="+255712345678",
-                key="main_alert_phone",
-            )
+    if st.session_state["show_pips_section"]:
+        pips_idx = all_sym_choices.index(st.session_state["selected_pips_symbol"]) if st.session_state.get("selected_pips_symbol") in all_sym_choices else 0
+        chosen_pips_sym = st.selectbox(
+            "Choose Pair or Symbol for Pips Breakdown (Entry, SL, TP 1, 2, 3)",
+            options=all_sym_choices,
+            index=pips_idx,
+            key="pips_symbol_dropdown",
+        )
+        st.session_state["selected_pips_symbol"] = chosen_pips_sym
+        p_info = telem.get(chosen_pips_sym) if isinstance(telem.get(chosen_pips_sym), dict) else {}
+        if p_info:
+            render_pips_breakdown_panel(chosen_pips_sym, p_info)
+        else:
+            st.info(f"No live telemetry yet for {chosen_pips_sym}. Click Sync Now to fetch quotes.")
+
+    # 3. Multi-Timeframe Support & Resistance Section (Single Button Toggle)
+    st.divider()
+    sr_btn_label = "📊 Hide Support & Resistance (S1–S3 / R1–R3)" if st.session_state["show_sr_section"] else "📊 Show Support & Resistance (S1–S3 / R1–R3)"
+    if st.button(sr_btn_label, key="toggle_sr_btn"):
+        st.session_state["show_sr_section"] = not st.session_state["show_sr_section"]
+
+    if st.session_state["show_sr_section"]:
+        sr_c_sel, sr_c_tf = st.columns([2, 2])
+        sr_idx = all_sym_choices.index(st.session_state["selected_sr_symbol"]) if st.session_state.get("selected_sr_symbol") in all_sym_choices else 0
+        with sr_c_sel:
+            chosen_sr_sym = st.selectbox("Select Symbol for S/R Levels", options=all_sym_choices, index=sr_idx, key="sr_sym_select")
+            st.session_state["selected_sr_symbol"] = chosen_sr_sym
+        with sr_c_tf:
+            tf_opts = ["Combined MTF", "M1", "H1", "H4", "D1"]
+            tf_idx = tf_opts.index(st.session_state["selected_sr_tf"]) if st.session_state.get("selected_sr_tf") in tf_opts else 0
+            chosen_sr_tf = st.selectbox("Select Timeframe", options=tf_opts, index=tf_idx, key="sr_tf_select")
+            st.session_state["selected_sr_tf"] = chosen_sr_tf
+
+        if chosen_sr_sym in telem and isinstance(telem[chosen_sr_sym], dict):
+            render_sr_levels_panel(chosen_sr_sym, telem[chosen_sr_sym], chosen_sr_tf)
+        else:
+            st.info(f"No S/R data yet for {chosen_sr_sym}. Click Sync Now to fetch quotes.")
+
+    # 4. Single WhatsApp & SMS Pips Alert Section (1 to 1,000+ Phone Numbers, Single Button Toggle)
+    st.divider()
+    alert_btn_label = "📲 Hide WhatsApp & SMS Pips Alert" if st.session_state["show_alert_section"] else "📲 Open WhatsApp & SMS Pips Alert (1 to 1,000+ Numbers)"
+    if st.button(alert_btn_label, key="toggle_alert_btn"):
+        st.session_state["show_alert_section"] = not st.session_state["show_alert_section"]
+
+    if st.session_state["show_alert_section"]:
+        st.markdown("#### 📲 WhatsApp & SMS Pips Alert Dispatch")
+        qa_sym, qa_ch = st.columns([2, 1])
         with qa_sym:
-            q_sym = st.selectbox("Alert Symbol", options=ALL_ALERT_SYMBOLS, index=ALL_ALERT_SYMBOLS.index("GOLD"), key="q_alert_sym")
+            q_sym = st.selectbox("Alert Symbol / Pair", options=all_sym_choices, index=0, key="q_alert_sym")
         with qa_ch:
             q_ch = st.selectbox("Channel", options=["BOTH", "WHATSAPP", "SMS"], index=0, key="q_alert_ch")
+
+        st.session_state["alert_phones_raw"] = st.text_area(
+            "Phone Numbers (1 number or 1,000+ numbers — separate by new line, comma, or space)",
+            value=st.session_state["alert_phones_raw"],
+            placeholder="+255712345678\n+255713000111, +255714222333",
+            height=110,
+            key="main_alert_phones_area",
+        )
+        uploaded_phones_file = st.file_uploader(
+            "Optional: Upload .txt or .csv with phone numbers (1 to 1,000+)",
+            type=["txt", "csv"],
+            key="phones_file_uploader",
+        )
+        parsed_phones = parse_phone_numbers(st.session_state["alert_phones_raw"], uploaded_phones_file)
+        st.caption(f"Parsed recipients: **{len(parsed_phones)}** valid number(s) ready.")
 
         q_msg = st.text_input(
             "Custom Message (optional — leave blank to send live Entry, SL, TP1, TP2, TP3 & Pips)",
             value="",
             key="q_alert_custom_msg",
         )
-        if st.button("Send Alert", use_container_width=True, key="q_alert_btn"):
+
+        with st.expander("⚙️ Gateway / Webhook Settings (if bridge gateway is not configured)", expanded=False):
+            st.session_state["alert_webhook_url"] = st.text_input(
+                "Webhook URL (receives JSON {phone_number, symbol, channel, message})",
+                value=st.session_state["alert_webhook_url"],
+                placeholder="https://your-webhook-endpoint.example.com/alert",
+            )
+            gw1, gw2 = st.columns(2)
+            with gw1:
+                st.session_state["alert_wa_token"] = st.text_input(
+                    "WhatsApp Cloud API Token (optional)",
+                    value=st.session_state["alert_wa_token"],
+                    type="password",
+                )
+            with gw2:
+                st.session_state["alert_wa_phone_id"] = st.text_input(
+                    "WhatsApp Phone Number ID (optional)",
+                    value=st.session_state["alert_wa_phone_id"],
+                )
+
+        if st.button("📤 Send Pips Alert to All Recipients", use_container_width=True, key="q_alert_btn"):
             try:
-                res_d = trigger_pips_alert(
+                sym_info = telem.get(q_sym) if isinstance(telem.get(q_sym), dict) else {}
+                res_d = dispatch_bulk_pips_alert(
                     bridge_url=bridge_url,
                     bridge_secret=bridge_secret,
                     symbol=q_sym,
                     channel=q_ch,
-                    phone_number=st.session_state["alert_phone_number"],
+                    phones=parsed_phones,
                     custom_message=q_msg,
+                    telem_info=sym_info,
                     timeout=req_timeout,
+                    webhook_url=st.session_state["alert_webhook_url"],
+                    wa_token=st.session_state["alert_wa_token"],
+                    wa_phone_id=st.session_state["alert_wa_phone_id"],
                 )
                 render_alert_feedback(res_d)
             except Exception as exc:
@@ -1056,54 +1226,68 @@ def render_live_dashboard():
         if st.session_state.get("last_alert_response") and not st.session_state.get("q_alert_btn"):
             render_alert_feedback(st.session_state["last_alert_response"])
 
-    # Open Positions
-    st.markdown("### 📂 Open Positions")
-    if open_trades:
-        st.dataframe(pd.DataFrame(open_trades), use_container_width=True, hide_index=True)
-        close_col1, close_col2 = st.columns([2, 1])
-        tickets = [int(t["Ticket"]) for t in open_trades if "Ticket" in t]
-        with close_col1:
-            sel_ticket = st.selectbox("Select Ticket to Close", options=tickets, key="close_ticket_sel")
-        with close_col2:
-            st.write("")
-            st.write("")
-            if st.button("Close Selected Ticket", use_container_width=True, key="btn_close_selected"):
-                try:
-                    r = requests.post(
-                        f"{bridge_url.rstrip('/')}/close",
-                        json={"secret": bridge_secret, "ticket": int(sel_ticket)},
-                        timeout=req_timeout,
-                    )
-                    st.info(r.json().get("message", "Closed"))
-                except Exception as exc:
-                    st.error(f"Close failed: {exc}")
-    else:
-        st.caption("No open positions.")
+    # 5. Open Positions Section (Single Button Toggle)
+    st.divider()
+    pos_btn_label = f"📂 Hide Open Positions ({len(open_trades)})" if st.session_state["show_positions_section"] else f"📂 Show Open Positions ({len(open_trades)})"
+    if st.button(pos_btn_label, key="toggle_pos_btn"):
+        st.session_state["show_positions_section"] = not st.session_state["show_positions_section"]
 
-    # Signal Logs & Closed Trade Ledger
-    log_col, led_col = st.columns(2)
-    with log_col:
-        st.markdown("### 📜 Signal & Execution Log")
-        if not sig_logs and st.session_state.get("last_alert_response"):
-            last_ar = st.session_state["last_alert_response"]
-            sig_logs.append(f"[{datetime.now().strftime('%H:%M:%S')}] ALERT {last_ar.get('symbol')} ({last_ar.get('channel')}): {last_ar.get('error') or 'Sent'}")
-        if sig_logs:
-            st.text_area("Logs", value="\n".join(sig_logs[:40]), height=240, disabled=True, label_visibility="collapsed")
+    if st.session_state["show_positions_section"]:
+        if open_trades:
+            st.dataframe(pd.DataFrame(open_trades), use_container_width=True, hide_index=True)
+            close_col1, close_col2 = st.columns([2, 1])
+            tickets = [int(t["Ticket"]) for t in open_trades if "Ticket" in t]
+            with close_col1:
+                sel_ticket = st.selectbox("Select Ticket to Close", options=tickets, key="close_ticket_sel")
+            with close_col2:
+                st.write("")
+                st.write("")
+                if st.button("Close Selected Ticket", use_container_width=True, key="btn_close_selected"):
+                    try:
+                        r = requests.post(
+                            f"{bridge_url.rstrip('/')}/close",
+                            json={"secret": bridge_secret, "ticket": int(sel_ticket)},
+                            timeout=req_timeout,
+                        )
+                        st.info(r.json().get("message", "Closed"))
+                    except Exception as exc:
+                        st.error(f"Close failed: {exc}")
         else:
-            st.caption("No log entries yet.")
+            st.caption("No open positions.")
 
-    with led_col:
-        st.markdown("### 📒 Closed Trade Ledger")
-        if ledger:
-            df_led = pd.DataFrame(ledger)
-            if st.session_state.get("today_ledger_only") and "Time" in df_led.columns:
-                today_prefix = datetime.now().strftime("%Y-%m-%d")
-                df_today = df_led[df_led["Time"].astype(str).str.startswith(today_prefix)]
-                st.dataframe(df_today if not df_today.empty else df_led.tail(25), use_container_width=True, hide_index=True)
+    # 6. Signal Log & Closed Trade Ledger Section (Single Button Toggle)
+    st.divider()
+    log_btn_label = "📜 Hide Signal Log & Closed Trade Ledger" if st.session_state["show_logs_ledger_section"] else "📜 Show Signal Log & Closed Trade Ledger"
+    if st.button(log_btn_label, key="toggle_logs_btn"):
+        st.session_state["show_logs_ledger_section"] = not st.session_state["show_logs_ledger_section"]
+
+    if st.session_state["show_logs_ledger_section"]:
+        log_col, led_col = st.columns(2)
+        with log_col:
+            st.markdown("#### 📜 Signal & Execution Log")
+            if not sig_logs and st.session_state.get("last_alert_response"):
+                last_ar = st.session_state["last_alert_response"]
+                sig_logs.append(
+                    f"[{datetime.now().strftime('%H:%M:%S')}] ALERT {last_ar.get('symbol')} ({last_ar.get('channel')}): "
+                    f"{last_ar.get('sent_count', 0)}/{last_ar.get('total_phones', 0)} sent"
+                )
+            if sig_logs:
+                st.text_area("Logs", value="\n".join(sig_logs[:40]), height=240, disabled=True, label_visibility="collapsed")
             else:
-                st.dataframe(df_led.tail(35), use_container_width=True, hide_index=True)
-        else:
-            st.caption("No closed trades logged yet.")
+                st.caption("No log entries yet.")
+
+        with led_col:
+            st.markdown("#### 📒 Closed Trade Ledger")
+            if ledger:
+                df_led = pd.DataFrame(ledger)
+                if st.session_state.get("today_ledger_only") and "Time" in df_led.columns:
+                    today_prefix = datetime.now().strftime("%Y-%m-%d")
+                    df_today = df_led[df_led["Time"].astype(str).str.startswith(today_prefix)]
+                    st.dataframe(df_today if not df_today.empty else df_led.tail(25), use_container_width=True, hide_index=True)
+                else:
+                    st.dataframe(df_led.tail(35), use_container_width=True, hide_index=True)
+            else:
+                st.caption("No closed trades logged yet.")
 
 
 render_live_dashboard()
