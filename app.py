@@ -10,7 +10,7 @@ BRIDGE_URL_DEFAULT = "http://127.0.0.1:8000"
 BRIDGE_SECRET_DEFAULT = "dennis_secret_998877"
 
 # Paste your Make webhook URL here if you want it pre-loaded automatically
-DEFAULT_MAKE_WEBHOOK_URL = "https://hook.eu1.make.com/btqfgq3ftenrz9tcom95s4mu..."
+DEFAULT_MAKE_WEBHOOK_URL = "https://hook.eu1.make.com/btqfgq3ftenrz9tcom95s4mul9papv0y"
 
 ALL_BOOM_CRASH = [
     "Boom 1000 Index",
