@@ -1,12 +1,82 @@
 from datetime import datetime, timedelta
 from email.message import EmailMessage
+import os
 import re
 import smtplib
 import pandas as pd
 import requests
 import streamlit as st
 
-from sms_alert import send_signal_sms
+try:
+    from sms_alert import format_edge_alert, send_signal_sms
+except ImportError:
+    SANDBOX_SMS_URL = "https://api.sandbox.africastalking.com/version1/messaging"
+    LIVE_SMS_URL = "https://api.africastalking.com/version1/messaging"
+
+    def _load_dotenv_if_present(env_path: str = ".env") -> None:
+        if not os.path.exists(env_path):
+            return
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                os.environ.setdefault(key, val)
+
+    def send_signal_sms(
+        message: str,
+        recipients: list[str],
+        username: str | None = None,
+        api_key: str | None = None,
+        use_sandbox: bool = True,
+        sender_id: str | None = None,
+    ) -> dict:
+        _load_dotenv_if_present()
+
+        resolved_key = (api_key or os.environ.get("AT_API_KEY", "")).strip()
+        if not resolved_key:
+            raise ValueError("Missing AT_API_KEY environment variable or .env entry.")
+
+        resolved_username = (username or "").strip() or (
+            "sandbox" if use_sandbox else os.environ.get("AT_USERNAME", "").strip()
+        )
+        if not resolved_username:
+            raise ValueError("Missing AT_USERNAME for live mode.")
+
+        clean_recipients = [r.strip() for r in (recipients or []) if r and r.strip()]
+        if not clean_recipients:
+            raise ValueError("No valid SMS recipient phone number provided.")
+
+        url = SANDBOX_SMS_URL if use_sandbox else LIVE_SMS_URL
+        headers = {
+            "apiKey": resolved_key,
+            "Accept": "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+        }
+        payload = {
+            "username": resolved_username,
+            "to": ",".join(clean_recipients),
+            "message": message,
+        }
+        if sender_id and not use_sandbox:
+            payload["from"] = sender_id.strip()
+
+        resp = requests.post(url, headers=headers, data=payload, timeout=15)
+        resp.raise_for_status()
+        return resp.json()
+
+    def format_edge_alert(
+        symbol: str, side: str, entry: str, sl: str, tp: str, note: str = ""
+    ) -> str:
+        base = (
+            f"Malika Action Price Edge ALERT: {side.upper()} {symbol} "
+            f"| Entry: {entry} | SL: {sl} | TP: {tp}"
+        )
+        return f"{base} | {note}" if note else base
+
 
 BRIDGE_URL_DEFAULT = "http://127.0.0.1:8000"
 BRIDGE_SECRET_DEFAULT = "dennis_secret_998877"
@@ -1081,7 +1151,9 @@ with st.sidebar:
                     symbol="Boom 1000 Index",
                     channel="SMS_ONLY",
                     phones=test_phones,
-                    custom_message="Malika Action Price Edge ALERT: Test SMS from sidebar.",
+                    custom_message=format_edge_alert(
+                        "Boom 1000 Index", "BUY", "14250.00", "14210.00", "14330.00", "Test SMS"
+                    ),
                     telem_info={},
                     timeout=req_timeout,
                     webhook_url=st.session_state["alert_webhook_url"],
