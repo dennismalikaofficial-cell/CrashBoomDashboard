@@ -81,8 +81,6 @@ except ImportError:
 
 BRIDGE_URL_DEFAULT = "http://127.0.0.1:8000"
 BRIDGE_SECRET_DEFAULT = "dennis_secret_998877"
-
-# Paste your Make webhook URL here if you want it pre-loaded automatically
 DEFAULT_MAKE_WEBHOOK_URL = "https://hook.eu1.make.com/btqfgq3ftenrz9tcom95s4mul9papv0y"
 
 ALL_BOOM_CRASH = [
@@ -120,23 +118,23 @@ FALLBACK_WEEKLY_SCHEDULE = {
 st.set_page_config(page_title="Malika Action Price Edge", layout="wide")
 
 
+def is_boom_crash_symbol(symbol: str, info: dict | None = None) -> bool:
+    s_up = str(symbol or "").strip().upper()
+    asset_up = str((info or {}).get("asset_class") or "").upper()
+    return (
+        symbol in ALL_BOOM_CRASH
+        or "BOOM " in s_up
+        or "CRASH " in s_up
+        or "BOOM" in asset_up
+        or "CRASH" in asset_up
+    )
+
+
 def clean_bc_list(syms) -> list[str]:
     if not syms:
         return ["Boom 1000 Index", "Crash 1000 Index"]
-    out = [s for s in syms if s in ALL_BOOM_CRASH]
+    out = [s for s in syms if is_boom_crash_symbol(s)]
     return out if out else ["Boom 1000 Index", "Crash 1000 Index"]
-
-
-def is_boom_crash_symbol(symbol: str, info: dict | None = None) -> bool:
-    s_up = str(symbol or "").upper()
-    asset_up = str((info or {}).get("asset_class") or "").upper()
-    return (
-        "BOOM" in s_up
-        or "CRASH" in s_up
-        or "BOOM" in asset_up
-        or "CRASH" in asset_up
-        or symbol in ALL_BOOM_CRASH
-    )
 
 
 def is_300_index(symbol: str) -> bool:
@@ -150,10 +148,6 @@ def is_300_index(symbol: str) -> bool:
 
 
 def recommend_lot_size(balance_usd: float, symbol: str, info: dict | None = None) -> tuple[float, str]:
-    """
-    Recommends a conservative lot size based on account capital and symbol volatility class.
-    Boom 300 / Crash 300 use a tighter lot scale than standard Boom/Crash and FX/GOLD.
-    """
     bal = max(0.0, float(balance_usd or 0.0))
     bc = is_boom_crash_symbol(symbol, info)
     idx300 = is_300_index(symbol)
@@ -203,6 +197,37 @@ def recommend_lot_size(balance_usd: float, symbol: str, info: dict | None = None
     return round(min(1.50, max(0.20, (bal / 10000.0) * 0.20)), 2), "$10k+ (FX)"
 
 
+def format_sr_table_cells(info: dict) -> tuple[str, str]:
+    sr = info.get("sr_levels") or {}
+    comb = sr.get("combined") or {}
+    sups = comb.get("support") or []
+    ress = comb.get("resistance") or []
+
+    s_parts = []
+    for i in range(3):
+        if i < len(sups):
+            s = sups[i]
+            s_parts.append(f"S{i+1}:{s.get('price')}[{s.get('strength','Poor')}]")
+        else:
+            s_parts.append(f"S{i+1}:-[Poor]")
+
+    r_parts = []
+    for i in range(3):
+        if i < len(ress):
+            r = ress[i]
+            r_parts.append(f"R{i+1}:{r.get('price')}[{r.get('strength','Poor')}]")
+        else:
+            r_parts.append(f"R{i+1}:-[Poor]")
+
+    strength_badge = sr.get("sr_strength")
+    if not strength_badge:
+        s_str = sups[0].get("strength", "Poor") if sups else "Poor"
+        r_str = ress[0].get("strength", "Poor") if ress else "Poor"
+        strength_badge = f"S:{s_str} / R:{r_str}"
+
+    return strength_badge, f"{' · '.join(s_parts)} | {' · '.join(r_parts)}"
+
+
 def extract_row_date_str(row: dict) -> str:
     for key in ("time", "timestamp", "date", "close_time", "open_time", "Time"):
         val = row.get(key)
@@ -227,7 +252,7 @@ for k, v in {
     "last_alert_response": None,
     "last_sms_test": None,
     "sms_live_verified": False,
-    "auto_order_max_products": 3,
+    "auto_order_max_products": 2,
     "use_recommended_lot_for_auto": True,
     "alert_phones_raw": "+255713633111",
     "alert_emails_raw": "",
@@ -392,6 +417,7 @@ def build_default_alert_message(symbol: str, info: dict, include_cta: bool = Tru
     tp2_pips = info.get("tp2_pips", 0)
     tp3_px = info.get("rec_tp3_price", "-")
     tp3_pips = info.get("tp3_pips", 0)
+    _, sr_line = format_sr_table_cells(info or {})
     rec_lot, _ = recommend_lot_size(balance_usd, symbol, info)
     msg = (
         f"⚡ {symbol} | {action}\n"
@@ -399,7 +425,8 @@ def build_default_alert_message(symbol: str, info: dict, include_cta: bool = Tru
         f"SL: {sl_px} (-{sl_pips} pips)\n"
         f"TP1: {tp1_px} (+{tp1_pips} pips)\n"
         f"TP2: {tp2_px} (+{tp2_pips} pips)\n"
-        f"TP3: {tp3_px} (+{tp3_pips} pips)"
+        f"TP3: {tp3_px} (+{tp3_pips} pips)\n"
+        f"S/R: {sr_line}"
     )
     if include_cta:
         msg += (
@@ -477,7 +504,7 @@ def hydrate_from_payload(payload: dict, force: bool = False):
     if "trail_step_dollars" in payload:
         st.session_state["cfg_trail_step_usd"] = float(payload["trail_step_dollars"])
     if "max_concurrent_symbols" in payload:
-        st.session_state["auto_order_max_products"] = max(2, min(3, int(payload["max_concurrent_symbols"])))
+        st.session_state["auto_order_max_products"] = max(1, min(5, int(payload["max_concurrent_symbols"])))
     if "lot" in payload:
         st.session_state["cfg_lot"] = float(payload["lot"])
     if "fx_lot" in payload:
@@ -534,7 +561,7 @@ def push_mode_settings(
     force_repick: bool = False,
 ):
     base_url = bridge_url.rstrip("/")
-    max_aligned = max(2, min(3, int(st.session_state.get("auto_order_max_products", 3))))
+    max_aligned = max(1, min(5, int(st.session_state.get("auto_order_max_products", 2))))
     use_rec_lot = bool(st.session_state.get("use_recommended_lot_for_auto", True))
     body = {
         "secret": bridge_secret,
@@ -1141,8 +1168,12 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
     tp3_px = info.get("rec_tp3_price", "-")
     tp3_pips = info.get("tp3_pips", 0)
     rec_lot, tier_lbl = recommend_lot_size(balance_usd, symbol, info)
+    sr_badge, sr_detail = format_sr_table_cells(info)
 
-    st.markdown(f"#### 📏 Pips Breakdown — {symbol} ({action}) · **Rec Lot: `{rec_lot}`** ({tier_lbl})")
+    st.markdown(
+        f"#### 📏 Pips Breakdown & S/R — {symbol} ({action}) · **Rec Lot: `{rec_lot}`** ({tier_lbl}) · **{sr_badge}**"
+    )
+    st.caption(f"Levels & Strength: {sr_detail}")
     p1, p2, p3, p4, p5, p6 = st.columns(6)
     with p1:
         st.metric("Entry", f"{entry_px}", delta="0.0 pips")
@@ -1190,7 +1221,7 @@ def render_sr_levels_panel(symbol: str, info: dict, selected_tf: str):
                     "Level": r.get("label", f"R{i+1}"),
                     "Price": r.get("price"),
                     "Distance": f"+{r.get('pips', 0)}p",
-                    "Strength": r.get("strength", "Weak"),
+                    "Strength": r.get("strength", "Poor"),
                     "Touches": r.get("touches", 1),
                 }
                 for i, r in enumerate(res_items)
@@ -1207,7 +1238,7 @@ def render_sr_levels_panel(symbol: str, info: dict, selected_tf: str):
                     "Level": s.get("label", f"S{i+1}"),
                     "Price": s.get("price"),
                     "Distance": f"-{s.get('pips', 0)}p",
-                    "Strength": s.get("strength", "Weak"),
+                    "Strength": s.get("strength", "Poor"),
                     "Touches": s.get("touches", 1),
                 }
                 for i, s in enumerate(sup_items)
@@ -1269,13 +1300,29 @@ with st.sidebar:
         except Exception as exc:
             st.error(f"Toggle update failed: {exc}")
 
+    st.markdown("**Command Max Aligned Pairs (Capital Cap)**")
+    cur_cap_cmd = int(st.session_state.get("auto_order_max_products", 2))
+    cmd_cols = st.columns(5)
+    for idx_n, n_val in enumerate([1, 2, 3, 4, 5]):
+        with cmd_cols[idx_n]:
+            btn_type = "primary" if cur_cap_cmd == n_val else "secondary"
+            if st.button(f"{n_val}", key=f"cmd_pairs_btn_{n_val}", type=btn_type, use_container_width=True):
+                st.session_state["auto_order_max_products"] = n_val
+                try:
+                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                    fetch_status(
+                        bridge_url,
+                        bridge_secret,
+                        st.session_state["cfg_symbols"],
+                        st.session_state["cfg_use_schedule"],
+                        req_timeout,
+                        force_hydrate=True,
+                    )
+                    st.toast(f"Auto Execution set to {n_val} pair(s)")
+                except Exception as exc:
+                    st.error(f"Failed to set {n_val} pair(s): {exc}")
+
     if st.session_state["cfg_auto_mode"]:
-        st.session_state["auto_order_max_products"] = st.radio(
-            "Max Aligned Products / Cycle",
-            options=[2, 3],
-            index=1 if int(st.session_state.get("auto_order_max_products", 3)) == 3 else 0,
-            horizontal=True,
-        )
         st.session_state["use_recommended_lot_for_auto"] = st.checkbox(
             "Use Capital-Recommended Lot (incl. 300 Index)",
             value=bool(st.session_state.get("use_recommended_lot_for_auto", True)),
@@ -1537,7 +1584,7 @@ with st.sidebar:
             picked = st.multiselect(
                 "Manual B/C Pairs (Deriv Boom & Crash)",
                 options=ALL_BOOM_CRASH,
-                default=clean_bc_list(st.session_state["cfg_symbols"]),
+                default=[s for s in clean_bc_list(st.session_state["cfg_symbols"]) if s in ALL_BOOM_CRASH],
             )
             st.session_state["cfg_symbols"] = clean_bc_list(picked)
 
@@ -1588,7 +1635,11 @@ with st.sidebar:
                     },
                     timeout=req_timeout,
                 )
-                st.info(r.json().get("message", "Submitted"))
+                resp_j = r.json()
+                if resp_j.get("status") == "success":
+                    st.success(resp_j.get("message", "Submitted"))
+                else:
+                    st.error(resp_j.get("message", "Order failed"))
             except Exception as exc:
                 st.error(f"Order error: {exc}")
         if st.button("🛑 Close All Bot Trades", use_container_width=True):
@@ -1632,6 +1683,7 @@ def render_live_dashboard():
     live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"]) if payload else st.session_state["cfg_trail_sl_on"]
     live_active_syms = payload.get("active_symbols") if (payload and payload.get("active_symbols")) else st.session_state["cfg_symbols"]
     live_active_fx = payload.get("active_fx_symbols") if (payload and payload.get("active_fx_symbols")) else ["EURUSD", "GBPUSD", "GOLD"]
+    active_max_pairs = int(payload.get("max_concurrent_symbols", st.session_state.get("auto_order_max_products", 2))) if payload else int(st.session_state.get("auto_order_max_products", 2))
 
     hero_grad = (
         "linear-gradient(120deg, #064e3b 0%, #0f766e 52%, #b45309 100%)"
@@ -1647,14 +1699,27 @@ def render_live_dashboard():
         .hero-banner {{
             background: {hero_grad};
             border: 1px solid {border_glow};
-            border-radius: 14px;
-            padding: 14px 18px;
+            border-radius: 16px;
+            padding: 18px 22px;
             color: #ffffff;
-            margin-bottom: 10px;
+            margin-bottom: 12px;
+            box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
         }}
-        .hero-title {{ font-size: 1.48rem; font-weight: 800; margin: 0; color: #ffffff; }}
-        .hero-sub {{ font-size: 0.86rem; opacity: 0.94; margin-top: 3px; color: #f8fafc; }}
-        .status-strip {{ display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 10px; }}
+        .hero-title {{
+            font-size: 2.05rem;
+            font-weight: 900;
+            line-height: 1.15;
+            letter-spacing: -0.01em;
+            margin: 0;
+            color: #ffffff;
+        }}
+        .hero-sub {{
+            font-size: 0.92rem;
+            opacity: 0.95;
+            margin-top: 6px;
+            color: #f8fafc;
+        }}
+        .status-strip {{ display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }}
         .pill-on-emerald {{
             background: #dcfce7; color: #065f46; border: 1px solid #34d399;
             padding: 4px 11px; border-radius: 999px; font-size: 0.82rem; font-weight: 700;
@@ -1677,8 +1742,8 @@ def render_live_dashboard():
             margin-bottom: 10px;
         }}
         .tool-slot {{
-            margin-top: 6px;
-            margin-bottom: 6px;
+            margin-top: 8px;
+            margin-bottom: 8px;
         }}
         </style>
         <div class="hero-banner">
@@ -1705,12 +1770,12 @@ def render_live_dashboard():
     )
     pills_markup = (
         '<div class="status-strip">'
-        + pill_html("Auto Mode", bool(live_auto), f"Max {st.session_state.get('auto_order_max_products', 3)} Aligned", accent="amber")
+        + pill_html("Auto Mode", bool(live_auto), f"Max {active_max_pairs} Pair(s)", accent="amber")
         + pill_html("News Guard", bool(live_news_on), news_detail, accent="amber" if news_status.get("any_active") else "emerald")
         + pill_html("FX & GOLD H1", bool(live_fx_auto), "5 Pairs", accent="emerald")
         + pill_html("Top Priorities", bool(live_pick), f"Top {st.session_state['cfg_pick_count']}", accent="amber")
         + pill_html("Unified Schedule", bool(live_rot), datetime.now().strftime("%a"), accent="emerald")
-        + pill_html("Pure Action Px", bool(live_htf_on), "Swing + Candles", accent="emerald")
+        + pill_html("Pure Action Px", bool(live_htf_on), "Swing + Candles + S/R", accent="emerald")
         + pill_html("Action SL/TP", bool(live_h1_sl_tp), f"1:{st.session_state['cfg_h1_tp_rr']:.2f} R:R", accent="emerald")
         + pill_html("Trailing SL", bool(live_trail_sl), f"Start ${st.session_state['cfg_trail_start_usd']:.2f}", accent="amber")
         + pill_html("AT SMS", True, "Sandbox" if st.session_state.get("at_use_sandbox", True) else "Live", accent="emerald")
@@ -1773,487 +1838,4 @@ def render_live_dashboard():
 
     if st.session_state["show_comm_chat_section"]:
         st.markdown("#### 💬 Malika Communication & Chat Machine")
-        m1, m2 = st.columns(2)
-        auto_ans_count = sum(1 for t in st.session_state["chat_threads"] if t["status"] == "AUTO_ANSWERED")
-        m1.metric("Needs Your Feed", needs_feed_count)
-        m2.metric("Auto-Answered", auto_ans_count)
-
-        st.markdown("**Mode Buttons (WhatsApp Only · Ordinary SMS Only · All-in-One):**")
-        mb1, mb2, mb3 = st.columns(3)
-        with mb1:
-            if st.button("📱 WhatsApp Only", use_container_width=True, key="mode_btn_wa_only"):
-                st.session_state["alert_channel_selected"] = "WHATSAPP_ONLY"
-        with mb2:
-            if st.button("✉️ Ordinary SMS Only", use_container_width=True, key="mode_btn_sms_only"):
-                st.session_state["alert_channel_selected"] = "SMS_ONLY"
-        with mb3:
-            if st.button("🌐 All-in-One", use_container_width=True, key="mode_btn_all_in_one"):
-                st.session_state["alert_channel_selected"] = "ALL_IN_ONE"
-
-        c_sym, c_mode, c_cta = st.columns([2, 1.5, 1.5])
-        with c_sym:
-            c_sel_sym = st.selectbox("Signal Symbol", options=all_sym_choices, index=0, key="comm_sym_sel")
-        with c_mode:
-            ch_idx = ALERT_CHANNELS.index(st.session_state["alert_channel_selected"]) if st.session_state["alert_channel_selected"] in ALERT_CHANNELS else 0
-            c_sel_ch = st.selectbox("Selected Mode", options=ALERT_CHANNELS, index=ch_idx, key="comm_ch_sel")
-            st.session_state["alert_channel_selected"] = c_sel_ch
-        with c_cta:
-            st.session_state["include_welcome_cta"] = st.checkbox(
-                "Add 'Welcome to Malika... Send back reply'",
-                value=bool(st.session_state["include_welcome_cta"]),
-                key="comm_cta_chk",
-            )
-
-        rc1, rc2, rc3 = st.columns(3)
-        with rc1:
-            st.session_state["alert_phones_raw"] = st.text_area(
-                "Phone Numbers (WhatsApp & SMS)",
-                value=st.session_state["alert_phones_raw"],
-                placeholder="+255712345678, +255754000111",
-                height=80,
-                key="comm_phones_area",
-            )
-            comm_up_phones = st.file_uploader("Upload CSV/TXT Phones", type=["csv", "txt"], key="comm_phones_up")
-        with rc2:
-            st.session_state["alert_emails_raw"] = st.text_area(
-                "Recipient Emails",
-                value=st.session_state["alert_emails_raw"],
-                placeholder="trader1@example.com",
-                height=80,
-                key="comm_emails_area",
-            )
-        with rc3:
-            st.session_state["alert_tiktok_targets_raw"] = st.text_area(
-                "TikTok Handles / Tags",
-                value=st.session_state["alert_tiktok_targets_raw"],
-                placeholder="@malika_edge_vip",
-                height=80,
-                key="comm_tt_area",
-            )
-
-        sym_info_c = telem.get(c_sel_sym) if isinstance(telem.get(c_sel_sym), dict) else {}
-        st.caption("Preview message with welcome & reply invite:")
-        st.code(
-            build_default_alert_message(
-                c_sel_sym, sym_info_c, include_cta=st.session_state["include_welcome_cta"], balance_usd=bal
-            ),
-            language="text",
-        )
-
-        if st.button("📤 Send Signal via Selected Mode", type="primary", use_container_width=True, key="comm_send_btn"):
-            p_list = parse_phone_numbers(st.session_state["alert_phones_raw"], comm_up_phones)
-            e_list = parse_emails(st.session_state["alert_emails_raw"])
-            t_list = parse_list_items(st.session_state["alert_tiktok_targets_raw"])
-            dispatch_bulk_pips_alert(
-                bridge_url=bridge_url,
-                bridge_secret=bridge_secret,
-                symbol=c_sel_sym,
-                channel=c_sel_ch,
-                phones=p_list,
-                custom_message="",
-                telem_info=sym_info_c,
-                timeout=req_timeout,
-                webhook_url=st.session_state["alert_webhook_url"],
-                wa_token=st.session_state["alert_wa_token"],
-                wa_phone_id=st.session_state["alert_wa_phone_id"],
-                emails=e_list,
-                tiktok_targets=t_list,
-                include_cta=st.session_state["include_welcome_cta"],
-                balance_usd=bal,
-            )
-
-        render_alert_feedback(st.session_state.get("last_alert_response"))
-
-        with st.expander("⚙️ Africa's Talking, Gateway, Telegram, SMS HTTP, Email & TikTok Settings", expanded=False):
-            at1, at2, at3 = st.columns(3)
-            with at1:
-                st.session_state["at_use_sandbox"] = st.checkbox(
-                    "AT Sandbox Mode", value=bool(st.session_state["at_use_sandbox"]), key="exp_at_sb"
-                )
-            with at2:
-                st.session_state["at_username"] = st.text_input(
-                    "AT Username",
-                    value="sandbox" if st.session_state["at_use_sandbox"] else st.session_state["at_username"],
-                    disabled=bool(st.session_state["at_use_sandbox"]),
-                    key="exp_at_user",
-                )
-            with at3:
-                st.session_state["at_api_key"] = st.text_input(
-                    "AT API Key", value=st.session_state["at_api_key"], type="password", key="exp_at_key"
-                )
-
-            g1, g2 = st.columns(2)
-            with g1:
-                st.session_state["alert_webhook_url"] = st.text_input("Make Outbound Webhook URL", value=st.session_state["alert_webhook_url"], key="g_make_url")
-                st.session_state["reply_dispatch_webhook_url"] = st.text_input("Chat Reply Webhook URL (optional)", value=st.session_state["reply_dispatch_webhook_url"], key="g_reply_url")
-                st.session_state["wa_gateway_url"] = st.text_input("WhatsApp Gateway URL (optional)", value=st.session_state["wa_gateway_url"], key="g_wa_url")
-                st.session_state["wa_gateway_token"] = st.text_input("WhatsApp Gateway Token", value=st.session_state["wa_gateway_token"], type="password", key="g_wa_tok")
-                st.session_state["sms_http_url"] = st.text_input("Fallback SMS HTTP Gateway URL", value=st.session_state["sms_http_url"], key="g_sms_url")
-                st.session_state["sms_http_method"] = st.selectbox("Fallback SMS HTTP Method", ["POST", "GET"], index=0 if st.session_state["sms_http_method"] == "POST" else 1, key="g_sms_m")
-                st.session_state["sms_http_api_key"] = st.text_input("Fallback SMS API Key", value=st.session_state["sms_http_api_key"], type="password", key="g_sms_key")
-                st.session_state["sms_http_sender_id"] = st.text_input("Fallback SMS Sender ID", value=st.session_state["sms_http_sender_id"], key="g_sms_sid")
-            with g2:
-                st.session_state["tg_bot_token"] = st.text_input("Telegram Bot Token", value=st.session_state["tg_bot_token"], type="password", key="g_tg_tok")
-                st.session_state["admin_notify_chat_id"] = st.text_input("Your Telegram Chat ID ('Needs Feed' alerts)", value=st.session_state["admin_notify_chat_id"], key="g_admin_tg")
-                st.session_state["tg_chat_ids_raw"] = st.text_area("Broadcast Telegram Chat IDs", value=st.session_state["tg_chat_ids_raw"], height=60, key="g_tg_cids")
-                st.session_state["smtp_host"] = st.text_input("SMTP Host", value=st.session_state["smtp_host"], key="g_smtp_h")
-                st.session_state["smtp_port"] = st.number_input("SMTP Port", value=int(st.session_state["smtp_port"]), step=1, key="g_smtp_p")
-                st.session_state["smtp_user"] = st.text_input("SMTP User", value=st.session_state["smtp_user"], key="g_smtp_u")
-                st.session_state["smtp_pass"] = st.text_input("SMTP Pass", value=st.session_state["smtp_pass"], type="password", key="g_smtp_pw")
-                st.session_state["smtp_from"] = st.text_input("SMTP From", value=st.session_state["smtp_from"], key="g_smtp_f")
-                st.session_state["smtp_use_tls"] = st.checkbox("Use STARTTLS", value=bool(st.session_state["smtp_use_tls"]), key="g_smtp_tls")
-                st.session_state["tiktok_endpoint_url"] = st.text_input("TikTok Endpoint URL", value=st.session_state["tiktok_endpoint_url"], key="g_tt_url")
-                st.session_state["tiktok_access_token"] = st.text_input("TikTok Token", value=st.session_state["tiktok_access_token"], type="password", key="g_tt_tok")
-
-        st.markdown("**Malika Chat Machine — Incoming Replies & 'Feed Me' Queue**")
-        ic1, ic2, ic3 = st.columns([2, 1.5, 3])
-        with ic1:
-            sim_cust = st.text_input("Customer Phone / ID", value="+255712345678", key="sim_cust_input")
-        with ic2:
-            sim_ch = st.selectbox("Channel", ["WHATSAPP", "SMS"], key="sim_ch_input")
-        with ic3:
-            sim_txt = st.text_input("Incoming Customer Message", placeholder="e.g. Interested! What is the VIP fee?", key="sim_txt_input")
-        if st.button("Log Customer Reply & Run Malika Machine", use_container_width=True, key="run_chat_machine_btn"):
-            if sim_txt.strip():
-                process_incoming_customer_chat(sim_cust.strip(), sim_ch, sim_txt.strip(), req_timeout)
-                st.rerun()
-
-        for idx, th in enumerate(st.session_state["chat_threads"]):
-            badge = "🚨 NEEDS YOUR FEED" if th["status"] == "NEEDS_YOUR_FEED" else ("✅ REPLIED BY YOU" if th["status"] == "REPLIED_BY_YOU" else "🤖 AUTO-ANSWERED")
-            st.markdown(f"**{badge}** · `{th['customer']}` ({th['channel']}) · *{th['updated_at']}*")
-            st.write(f"Customer: {th['customer_msg']}")
-            st.caption(f"Malika reply: {th['bot_reply']}")
-            if th["status"] == "NEEDS_YOUR_FEED":
-                feed_val = st.text_input("Type what Malika should reply:", value=th.get("your_feed", ""), key=f"feed_in_{th['id']}_{idx}")
-                if st.button("Send My Feed Reply", key=f"feed_btn_{th['id']}_{idx}"):
-                    th["your_feed"] = feed_val.strip()
-                    th["status"] = "REPLIED_BY_YOU"
-                    th["updated_at"] = datetime.now().strftime("%H:%M:%S")
-                    reply_url = (st.session_state.get("reply_dispatch_webhook_url") or st.session_state.get("alert_webhook_url") or "").strip()
-                    if reply_url and th["your_feed"]:
-                        send_make_webhook_alert(reply_url, f"{th['channel']}_HUMAN_FEED", th["customer"], "MALIKA_FEED", th["your_feed"], req_timeout)
-                    st.rerun()
-            elif th.get("your_feed"):
-                st.success(f"Your reply sent: {th['your_feed']}")
-
-    if not payload or payload.get("status") != "connected":
-        st.info(payload.get("mt5_message", "Waiting for MT5 bridge connection...") if payload else "Waiting for bridge...")
-        return
-
-    eq = float(payload.get("equity", 0.0))
-    day_pl = float(payload.get("daily_pl_usd", eq - bal))
-    day_lim = float(payload.get("daily_max_loss_usd", 0.0))
-    open_trades = payload.get("open_trades") or []
-    sig_logs = list(payload.get("signal_logs") or [])
-    ledger = payload.get("trade_ledger") or []
-
-    m1, m2, m3, m4 = st.columns(4)
-    with m1:
-        st.metric("Balance", f"${bal:,.2f}")
-    with m2:
-        st.metric("Equity", f"${eq:,.2f}", delta=f"{eq - bal:+.2f}")
-    with m3:
-        st.metric("Day P/L", f"{day_pl:+.2f}$", delta=f"Limit -${day_lim:.2f}")
-    with m4:
-        st.metric("Open Positions", len(open_trades))
-
-    # 1. Live Action-Price Signals Table
-    st.markdown("### 🎯 Live Action-Price Signals & Pips Targets")
-    filter_choice = st.radio(
-        "Filter View",
-        ["All Markets", "Boom & Crash (M1)", "Forex & GOLD (H1)"],
-        horizontal=True,
-        key="telem_filter_radio",
-    )
-
-    rows = []
-    for sym, info in telem.items():
-        if not isinstance(info, dict):
-            continue
-        is_bc = is_boom_crash_symbol(sym, info)
-        if filter_choice == "Boom & Crash (M1)" and not is_bc:
-            continue
-        if filter_choice == "Forex & GOLD (H1)" and is_bc:
-            continue
-
-        rec_lot, _ = recommend_lot_size(bal, sym, info)
-        rows.append(
-            {
-                "Symbol": sym,
-                "Action": info.get("action", "WAIT"),
-                "Alignment": info.get("htf_align_status", ""),
-                "Rec Lot": rec_lot,
-                "Action Px": info.get("action_price", 0),
-                "HTF Bias": info.get("htf_trend_bias", ""),
-                "Pattern": info.get("candle_pattern", ""),
-                "Score": info.get("spike_score", 0),
-                "TP1": f"{info.get('rec_tp1_price', '-')} (+{info.get('tp1_pips', 0)}p)",
-                "TP2": f"{info.get('rec_tp2_price', '-')} (+{info.get('tp2_pips', 0)}p)",
-                "TP3": f"{info.get('rec_tp3_price', '-')} (+{info.get('tp3_pips', 0)}p)",
-                "SL": f"{info.get('rec_sl_price', '-')} (-{info.get('sl_pips', 0)}p)",
-                "Signal": info.get("sig", ""),
-            }
-        )
-
-    if rows:
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-    else:
-        st.info("No telemetry rows yet — click Sync Now once MT5 market quotes are active.")
-
-    open_prod_names = list(
-        dict.fromkeys(
-            str(t.get("symbol") or "").strip()
-            for t in open_trades
-            if isinstance(t, dict) and str(t.get("symbol") or "").strip()
-        )
-    )
-    open_prod_preview = ", ".join(open_prod_names[:3]) + ("..." if len(open_prod_names) > 3 else "")
-    open_prod_suffix = f": {open_prod_preview}" if open_prod_preview else ""
-
-    pips_btn_label = "📏 Hide Pips Breakdown" if st.session_state["show_pips_section"] else "📏 Show Pips Breakdown & Lot"
-    sr_btn_label = "📊 Hide S/R (S1–S3 / R1–R3)" if st.session_state["show_sr_section"] else "📊 Show S/R (S1–S3 / R1–R3)"
-    alert_btn_label = "📲 Hide WhatsApp & SMS Alert" if st.session_state["show_alert_section"] else "📲 Open WhatsApp & SMS Alert"
-    pos_btn_label = (
-        f"📂 Hide Open Positions ({len(open_trades)})"
-        if st.session_state["show_positions_section"]
-        else f"📂 Open Positions ({len(open_trades)}){open_prod_suffix}"
-    )
-    logs_btn_label = "📜 Hide Trade Ledger & Logs" if st.session_state["show_logs_ledger_section"] else "📜 Open Trade Ledger & Logs"
-
-    st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    g_b1, g_b2 = st.columns(2)
-    with g_b1:
-        if st.button(pips_btn_label, use_container_width=True, key="toggle_pips_btn"):
-            st.session_state["show_pips_section"] = not st.session_state["show_pips_section"]
-        if st.button(alert_btn_label, use_container_width=True, key="toggle_alert_btn"):
-            st.session_state["show_alert_section"] = not st.session_state["show_alert_section"]
-        if st.button(logs_btn_label, use_container_width=True, key="toggle_logs_ledger_btn"):
-            st.session_state["show_logs_ledger_section"] = not st.session_state["show_logs_ledger_section"]
-    with g_b2:
-        if st.button(sr_btn_label, use_container_width=True, key="toggle_sr_btn"):
-            st.session_state["show_sr_section"] = not st.session_state["show_sr_section"]
-        if st.button(pos_btn_label, use_container_width=True, key="toggle_pos_btn"):
-            st.session_state["show_positions_section"] = not st.session_state["show_positions_section"]
-    st.markdown("</div>", unsafe_allow_html=True)
-
-    # 2. Pips Breakdown + Capital Lot Tier Reference
-    if st.session_state["show_pips_section"]:
-        pips_idx = all_sym_choices.index(st.session_state["selected_pips_symbol"]) if st.session_state.get("selected_pips_symbol") in all_sym_choices else 0
-        chosen_pips_sym = st.selectbox(
-            "Choose Pair or Symbol for Pips Breakdown (Entry, SL, TP 1, 2, 3 & Recommended Lot)",
-            options=all_sym_choices,
-            index=pips_idx,
-            key="pips_symbol_dropdown",
-        )
-        st.session_state["selected_pips_symbol"] = chosen_pips_sym
-        p_info = telem.get(chosen_pips_sym) if isinstance(telem.get(chosen_pips_sym), dict) else {}
-        if p_info:
-            render_pips_breakdown_panel(chosen_pips_sym, p_info, balance_usd=bal)
-        else:
-            rec_l, rec_t = recommend_lot_size(bal, chosen_pips_sym)
-            st.info(f"No live quote yet for {chosen_pips_sym} — Recommended Lot at ${bal:,.2f}: **{rec_l}** ({rec_t}).")
-
-        with st.expander("📐 Capital-Based Lot Guide (incl. Boom 300 / Crash 300)", expanded=False):
-            tier_rows = [
-                {"Capital Tier": "$1 – $100", "Boom/Crash 300": 0.20, "Other Boom/Crash": 0.20, "GOLD": 0.01, "Major FX": 0.01},
-                {"Capital Tier": "$101 – $500", "Boom/Crash 300": 0.20, "Other Boom/Crash": 0.20, "GOLD": 0.02, "Major FX": 0.03},
-                {"Capital Tier": "$501 – $2,000", "Boom/Crash 300": 0.30, "Other Boom/Crash": 0.40, "GOLD": 0.05, "Major FX": 0.08},
-                {"Capital Tier": "$2,001 – $10,000", "Boom/Crash 300": 0.50, "Other Boom/Crash": 0.80, "GOLD": 0.15, "Major FX": 0.20},
-                {"Capital Tier": "$10,000+", "Boom/Crash 300": "Scaled (max 2.00)", "Other Boom/Crash": "Scaled (max 3.00)", "GOLD": "Scaled (max 1.00)", "Major FX": "Scaled (max 1.50)"},
-            ]
-            st.dataframe(pd.DataFrame(tier_rows), use_container_width=True, hide_index=True)
-
-    # 3. Multi-Timeframe Support & Resistance Section
-    if st.session_state["show_sr_section"]:
-        sr_c_sel, sr_c_tf = st.columns([2, 2])
-        sr_idx = all_sym_choices.index(st.session_state["selected_sr_symbol"]) if st.session_state.get("selected_sr_symbol") in all_sym_choices else 0
-        with sr_c_sel:
-            chosen_sr_sym = st.selectbox("Select Symbol for S/R Levels", options=all_sym_choices, index=sr_idx, key="sr_sym_select")
-            st.session_state["selected_sr_symbol"] = chosen_sr_sym
-        with sr_c_tf:
-            tf_opts = ["Combined MTF", "M1", "H1", "H4", "D1"]
-            tf_idx = tf_opts.index(st.session_state["selected_sr_tf"]) if st.session_state.get("selected_sr_tf") in tf_opts else 0
-            chosen_sr_tf = st.selectbox("Select Timeframe", options=tf_opts, index=tf_idx, key="sr_tf_select")
-            st.session_state["selected_sr_tf"] = chosen_sr_tf
-
-        if chosen_sr_sym in telem and isinstance(telem[chosen_sr_sym], dict):
-            render_sr_levels_panel(chosen_sr_sym, telem[chosen_sr_sym], chosen_sr_tf)
-        else:
-            st.info(f"No S/R data yet for {chosen_sr_sym}. Click Sync Now to fetch quotes.")
-
-    # 4. WhatsApp & SMS Pips Alert Section
-    if st.session_state["show_alert_section"]:
-        st.markdown("#### 📲 WhatsApp & SMS Pips Alert Dispatch")
-        qa_sym, qa_ch = st.columns([2, 1])
-        with qa_sym:
-            q_sym = st.selectbox("Alert Symbol / Pair", options=all_sym_choices, index=0, key="q_alert_sym")
-        with qa_ch:
-            q_ch = st.selectbox("Channel", options=["ALL_IN_ONE", "WHATSAPP_ONLY", "SMS_ONLY"], index=0, key="q_alert_ch")
-
-        st.session_state["alert_phones_raw"] = st.text_area(
-            "Phone Numbers (1 number or 1,000+ numbers — separate by new line, comma, or space)",
-            value=st.session_state["alert_phones_raw"],
-            placeholder="+255712345678\n+255713000111, +255714222333",
-            height=110,
-            key="main_alert_phones_area",
-        )
-        uploaded_phones_file = st.file_uploader(
-            "Optional: Upload .txt or .csv with phone numbers (1 to 1,000+)",
-            type=["txt", "csv"],
-            key="phones_file_uploader",
-        )
-        parsed_phones = parse_phone_numbers(st.session_state["alert_phones_raw"], uploaded_phones_file)
-        st.caption(f"Parsed recipients: **{len(parsed_phones)}** valid number(s) ready.")
-
-        q_msg = st.text_input(
-            "Custom Message (optional — leave blank to send live Entry, SL, TP1, TP2, TP3, Rec Lot & Pips)",
-            value="",
-            key="q_alert_custom_msg",
-        )
-
-        with st.expander("⚙️ Gateway / Webhook Settings (if bridge gateway is not configured)", expanded=False):
-            st.session_state["alert_webhook_url"] = st.text_input(
-                "Webhook URL (receives JSON {phone_number, symbol, channel, message})",
-                value=st.session_state["alert_webhook_url"],
-                placeholder="https://your-webhook-endpoint.example.com/alert",
-            )
-            gw1, gw2 = st.columns(2)
-            with gw1:
-                st.session_state["alert_wa_token"] = st.text_input(
-                    "WhatsApp Gateway / API Token (optional)",
-                    value=st.session_state["alert_wa_token"],
-                    type="password",
-                )
-            with gw2:
-                st.session_state["alert_wa_phone_id"] = st.text_input(
-                    "WhatsApp Phone Number ID / Sender (optional)",
-                    value=st.session_state["alert_wa_phone_id"],
-                )
-
-        if st.button("📤 Send Pips Alert to All Recipients", use_container_width=True, key="q_alert_btn"):
-            try:
-                sym_info = telem.get(q_sym) if isinstance(telem.get(q_sym), dict) else {}
-                res_d = dispatch_bulk_pips_alert(
-                    bridge_url=bridge_url,
-                    bridge_secret=bridge_secret,
-                    symbol=q_sym,
-                    channel=q_ch,
-                    phones=parsed_phones,
-                    custom_message=q_msg,
-                    telem_info=sym_info,
-                    timeout=req_timeout,
-                    webhook_url=st.session_state["alert_webhook_url"],
-                    wa_token=st.session_state["alert_wa_token"],
-                    wa_phone_id=st.session_state["alert_wa_phone_id"],
-                    include_cta=st.session_state["include_welcome_cta"],
-                    balance_usd=bal,
-                )
-                render_alert_feedback(res_d)
-            except Exception as exc:
-                st.error(f"Dispatch error: {exc}")
-
-        if st.session_state.get("last_alert_response") and not st.session_state.get("q_alert_btn"):
-            render_alert_feedback(st.session_state["last_alert_response"])
-
-    # 5. Open Positions Section
-    if st.session_state["show_positions_section"]:
-        st.markdown(f"#### 📂 Open Positions ({len(open_trades)})")
-        if open_trades:
-            st.dataframe(pd.DataFrame(open_trades), use_container_width=True, hide_index=True)
-        else:
-            st.info("No open positions right now.")
-
-    # 6. Day-Grouped Trade Ledger + Day-Specific Export + Signal Logs
-    if st.session_state["show_logs_ledger_section"]:
-        st.markdown("#### 📜 Trade Ledger (By Day) & Signal Logs")
-
-        if ledger:
-            ledger_rows = [dict(r) if isinstance(r, dict) else {"raw": str(r)} for r in ledger]
-            for r in ledger_rows:
-                r["_day"] = extract_row_date_str(r)
-
-            today_str = datetime.now().strftime("%Y-%m-%d")
-            yesterday_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-
-            today_rows = [r for r in ledger_rows if r["_day"] == today_str]
-            yesterday_rows = [r for r in ledger_rows if r["_day"] == yesterday_str]
-            earlier_rows = [r for r in ledger_rows if r["_day"] not in (today_str, yesterday_str)]
-
-            st.markdown(f"**Today ({today_str}) — {len(today_rows)} trade(s)**")
-            if today_rows:
-                st.dataframe(pd.DataFrame(today_rows).drop(columns=["_day"], errors="ignore"), use_container_width=True, hide_index=True)
-            else:
-                st.caption("No ledger entries for today yet.")
-
-            st.markdown(f"**Yesterday ({yesterday_str}) — {len(yesterday_rows)} trade(s)**")
-            if yesterday_rows:
-                st.dataframe(pd.DataFrame(yesterday_rows).drop(columns=["_day"], errors="ignore"), use_container_width=True, hide_index=True)
-            else:
-                st.caption("No ledger entries for yesterday.")
-
-            st.markdown(f"**Earlier Days — {len(earlier_rows)} trade(s)**")
-            if earlier_rows:
-                st.dataframe(pd.DataFrame(earlier_rows).drop(columns=["_day"], errors="ignore"), use_container_width=True, hide_index=True)
-            else:
-                st.caption("No earlier-day ledger entries.")
-
-            st.markdown("**📥 Export Ledger — Choose Day**")
-            distinct_days = sorted({r["_day"] for r in ledger_rows}, reverse=True)
-            export_scope = st.selectbox(
-                "Which day's ledger do you want to export?",
-                options=["Today", "Yesterday", "Earlier Days", "All Days", "Specific Date..."],
-                index=0,
-                key="ledger_export_scope",
-            )
-
-            if export_scope == "Today":
-                export_rows = today_rows
-                day_tag = today_str
-            elif export_scope == "Yesterday":
-                export_rows = yesterday_rows
-                day_tag = yesterday_str
-            elif export_scope == "Earlier Days":
-                export_rows = earlier_rows
-                day_tag = "earlier_days"
-            elif export_scope == "Specific Date...":
-                picked_day = st.selectbox("Pick Date", options=distinct_days or [today_str], key="ledger_export_specific_day")
-                export_rows = [r for r in ledger_rows if r["_day"] == picked_day]
-                day_tag = picked_day
-            else:
-                export_rows = ledger_rows
-                day_tag = "all_days"
-
-            export_df = pd.DataFrame(export_rows).drop(columns=["_day"], errors="ignore") if export_rows else pd.DataFrame()
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            exp_c1, exp_c2 = st.columns(2)
-            with exp_c1:
-                st.download_button(
-                    label=f"📥 Export Ledger CSV ({day_tag})",
-                    data=export_df.to_csv(index=False).encode("utf-8"),
-                    file_name=f"malika_ledger_{day_tag}_{stamp}.csv",
-                    mime="text/csv",
-                    use_container_width=True,
-                    disabled=export_df.empty,
-                    key="export_ledger_csv_btn",
-                )
-            with exp_c2:
-                st.download_button(
-                    label=f"📥 Export Ledger JSON ({day_tag})",
-                    data=json.dumps(export_df.to_dict(orient="records"), indent=2, default=str).encode("utf-8"),
-                    file_name=f"malika_ledger_{day_tag}_{stamp}.json",
-                    mime="application/json",
-                    use_container_width=True,
-                    disabled=export_df.empty,
-                    key="export_ledger_json_btn",
-                )
-        else:
-            st.caption("No trade ledger rows available yet.")
-
-        if sig_logs:
-            st.markdown("**Recent Signal Logs**")
-            st.dataframe(pd.DataFrame(sig_logs[-50:]), use_container_width=True, hide_index=True)
-        else:
-            st.caption("No signal logs available yet.")
-
-
-render_live_dashboard()
+        m1
