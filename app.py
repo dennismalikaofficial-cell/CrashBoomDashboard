@@ -1,12 +1,13 @@
 from datetime import datetime, timedelta
 from email.message import EmailMessage
-import json
 import os
 import re
 import smtplib
 import pandas as pd
 import requests
 import streamlit as st
+
+st.set_page_config(page_title="Malika Action Price Edge", layout="wide")
 
 try:
     from sms_alert import format_edge_alert, send_signal_sms
@@ -114,8 +115,6 @@ FALLBACK_WEEKLY_SCHEDULE = {
     "Saturday": ["Boom 900 Index", "Crash 900 Index", "USDJPY", "USDCHF", "GOLD"],
     "Sunday": ["Boom 600 Index", "Crash 600 Index", "EURUSD", "GBPUSD", "GOLD"],
 }
-
-st.set_page_config(page_title="Malika Action Price Edge", layout="wide")
 
 
 def is_boom_crash_symbol(symbol: str, info: dict | None = None) -> bool:
@@ -1254,7 +1253,7 @@ with st.sidebar:
     with st.popover("🔐 MT5 Login & Bridge", use_container_width=True):
         bridge_url = st.text_input("Bridge URL", value=BRIDGE_URL_DEFAULT)
         bridge_secret = st.text_input("Bridge Secret Key", value=BRIDGE_SECRET_DEFAULT, type="password")
-        req_timeout = st.slider("Timeout (sec)", min_value=5, max_value=45, value=15)
+        req_timeout = st.slider("Timeout (sec)", min_value=5, max_value=45, value=5)
         st.divider()
         acc_type = st.radio("Environment", ["DEMO", "LIVE"], horizontal=True)
         login_id = st.number_input("Account ID", value=41028777, step=1)
@@ -1671,19 +1670,19 @@ def render_live_dashboard():
         if st.session_state.get("last_payload") is None:
             st.error(f"Bridge connection waiting: {exc}")
 
-    payload = st.session_state.get("last_payload")
-    live_auto = payload.get("auto_mode", st.session_state["cfg_auto_mode"]) if payload else st.session_state["cfg_auto_mode"]
-    live_fx_auto = payload.get("forex_auto_enabled", st.session_state["cfg_fx_auto"]) if payload else st.session_state["cfg_fx_auto"]
-    live_pick = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"]) if payload else st.session_state["cfg_auto_pick"]
-    live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"]) if payload else st.session_state["cfg_use_schedule"]
-    live_news_on = payload.get("news_guard_enabled", st.session_state["cfg_news_on"]) if payload else st.session_state["cfg_news_on"]
-    news_status = payload.get("news_status", {}) if payload else {}
-    live_htf_on = payload.get("htf_trend_enabled", st.session_state["cfg_htf_trend_on"]) if payload else st.session_state["cfg_htf_trend_on"]
-    live_h1_sl_tp = payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"]) if payload else st.session_state["cfg_h1_sl_tp_on"]
-    live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"]) if payload else st.session_state["cfg_trail_sl_on"]
-    live_active_syms = payload.get("active_symbols") if (payload and payload.get("active_symbols")) else st.session_state["cfg_symbols"]
-    live_active_fx = payload.get("active_fx_symbols") if (payload and payload.get("active_fx_symbols")) else ["EURUSD", "GBPUSD", "GOLD"]
-    active_max_pairs = int(payload.get("max_concurrent_symbols", st.session_state.get("auto_order_max_products", 2))) if payload else int(st.session_state.get("auto_order_max_products", 2))
+    payload = st.session_state.get("last_payload") or {}
+    live_auto = payload.get("auto_mode", st.session_state["cfg_auto_mode"])
+    live_fx_auto = payload.get("forex_auto_enabled", st.session_state["cfg_fx_auto"])
+    live_pick = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"])
+    live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"])
+    live_news_on = payload.get("news_guard_enabled", st.session_state["cfg_news_on"])
+    news_status = payload.get("news_status") or {}
+    live_htf_on = payload.get("htf_trend_enabled", st.session_state["cfg_htf_trend_on"])
+    live_h1_sl_tp = payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"])
+    live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"])
+    live_active_syms = payload.get("active_symbols") or st.session_state["cfg_symbols"]
+    live_active_fx = payload.get("active_fx_symbols") or ["EURUSD", "GBPUSD", "GOLD"]
+    active_max_pairs = int(payload.get("max_concurrent_symbols", st.session_state.get("auto_order_max_products", 2)))
 
     hero_grad = (
         "linear-gradient(120deg, #064e3b 0%, #0f766e 52%, #b45309 100%)"
@@ -1787,11 +1786,27 @@ def render_live_dashboard():
     )
     st.markdown(pills_markup, unsafe_allow_html=True)
 
+    # Top Account Metrics
+    bal = float(payload.get("balance", 0.0))
+    eq = float(payload.get("equity", bal))
+    flt_pnl = float(payload.get("floating_pnl", eq - bal))
+    conn_status = str(payload.get("status") or "disconnected").upper()
+
+    m1, m2, m3, m4 = st.columns(4)
+    with m1:
+        st.metric("Bridge / MT5 Status", conn_status)
+    with m2:
+        st.metric("Balance (USD)", f"{bal:.2f}")
+    with m3:
+        st.metric("Equity (USD)", f"{eq:.2f}")
+    with m4:
+        st.metric("Floating P&L", f"{flt_pnl:+.2f}")
+
     c_sync, c_ref = st.columns([2, 1])
     with c_sync:
-        sync_now = st.button("📡 Sync Now (Force Re-Scan & Pick Top Priorities)", use_container_width=True)
+        sync_now = st.button("📡 Sync Now (Force Re-Scan & Pick Top Priorities)", use_container_width=True, key="btn_sync_now")
     with c_ref:
-        refresh_now = st.button("🔄 Refresh Now", use_container_width=True)
+        refresh_now = st.button("🔄 Refresh Now", use_container_width=True, key="btn_refresh_now")
 
     if sync_now or refresh_now:
         try:
@@ -1807,12 +1822,12 @@ def render_live_dashboard():
                 req_timeout,
                 force_hydrate=True,
             )
+            payload = st.session_state.get("last_payload") or {}
         except Exception as exc:
             st.error(f"Sync error: {exc}")
 
-    payload = st.session_state.get("last_payload")
-    telem = (payload.get("symbol_telemetry") or {}) if payload else {}
-    bal = float(payload.get("balance", 0.0)) if payload else 0.0
+    telem = payload.get("symbol_telemetry") or {}
+    bal = float(payload.get("balance", 0.0))
 
     maybe_send_automatic_signal_sms(telem, bridge_url, bridge_secret, req_timeout, balance_usd=bal)
 
@@ -1825,6 +1840,122 @@ def render_live_dashboard():
     available_syms = [sym for sym, info in telem.items() if isinstance(info, dict)]
     all_sym_choices = list(dict.fromkeys(available_syms + ALL_ALERT_SYMBOLS))
 
+    # Live Market Telemetry Table
+    st.markdown("### 📈 Live Market Telemetry & Action Signals")
+    filt = st.radio(
+        "Filter Markets",
+        ["All Markets", "Boom / Crash", "Forex & GOLD"],
+        horizontal=True,
+        key="telem_filter_radio",
+    )
+    if available_syms:
+        rows = []
+        for sym in available_syms:
+            info = telem[sym]
+            is_bc = is_boom_crash_symbol(sym, info)
+            if filt == "Boom / Crash" and not is_bc:
+                continue
+            if filt == "Forex & GOLD" and is_bc:
+                continue
+            sr_badge, _ = format_sr_table_cells(info)
+            rec_lot, _ = recommend_lot_size(bal, sym, info)
+            rows.append(
+                {
+                    "Symbol": sym,
+                    "Action": str(info.get("action") or "WAIT").upper(),
+                    "Action Px": info.get("action_price", info.get("rec_entry", "-")),
+                    "SL": info.get("rec_sl_price", "-"),
+                    "TP1": info.get("rec_tp1_price", "-"),
+                    "Score": info.get("score", info.get("signal_score", "-")),
+                    "Rec Lot": rec_lot,
+                    "S/R": sr_badge,
+                }
+            )
+        if rows:
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+        else:
+            st.info("No symbols match the selected filter yet.")
+    else:
+        st.info("Waiting for symbol telemetry from `mt5_bridge.py` (`127.0.0.1:8000`).")
+
+    # Section Toggles
+    t_col1, t_col2, t_col3, t_col4 = st.columns(4)
+    with t_col1:
+        if st.button("📏 Pips Breakdown", use_container_width=True, key="btn_toggle_pips"):
+            st.session_state["show_pips_section"] = not st.session_state["show_pips_section"]
+    with t_col2:
+        if st.button("📊 S/R Levels", use_container_width=True, key="btn_toggle_sr"):
+            st.session_state["show_sr_section"] = not st.session_state["show_sr_section"]
+    with t_col3:
+        if st.button("📣 Send Alert", use_container_width=True, key="btn_toggle_alert"):
+            st.session_state["show_alert_section"] = not st.session_state["show_alert_section"]
+    with t_col4:
+        if st.button("📂 Positions & Logs", use_container_width=True, key="btn_toggle_pos_logs"):
+            st.session_state["show_positions_section"] = not st.session_state["show_positions_section"]
+            st.session_state["show_logs_ledger_section"] = st.session_state["show_positions_section"]
+
+    if st.session_state["show_pips_section"]:
+        pips_sym = st.selectbox(
+            "Select Symbol for Pips Breakdown",
+            options=all_sym_choices,
+            index=all_sym_choices.index(st.session_state["selected_pips_symbol"])
+            if st.session_state["selected_pips_symbol"] in all_sym_choices
+            else 0,
+            key="pips_sym_select",
+        )
+        st.session_state["selected_pips_symbol"] = pips_sym
+        render_pips_breakdown_panel(pips_sym, telem.get(pips_sym) or {}, balance_usd=bal)
+
+    if st.session_state["show_sr_section"]:
+        sr_c_a, sr_c_b = st.columns([2, 1])
+        with sr_c_a:
+            sr_sym = st.selectbox(
+                "Select Symbol for S/R",
+                options=all_sym_choices,
+                index=all_sym_choices.index(st.session_state["selected_sr_symbol"])
+                if st.session_state["selected_sr_symbol"] in all_sym_choices
+                else 0,
+                key="sr_sym_select",
+            )
+            st.session_state["selected_sr_symbol"] = sr_sym
+        with sr_c_b:
+            tf_opts = ["Combined MTF", "M1", "H1", "H4", "D1"]
+            sr_tf = st.selectbox(
+                "Timeframe",
+                options=tf_opts,
+                index=tf_opts.index(st.session_state["selected_sr_tf"])
+                if st.session_state["selected_sr_tf"] in tf_opts
+                else 0,
+                key="sr_tf_select",
+            )
+            st.session_state["selected_sr_tf"] = sr_tf
+        render_sr_levels_panel(sr_sym, telem.get(sr_sym) or {}, sr_tf)
+
+    if st.session_state["show_alert_section"]:
+        st.markdown("#### 📣 Broadcast Signal Alert")
+        a_sym = st.selectbox("Alert Symbol", options=all_sym_choices, key="alert_sym_select")
+        a_ch = st.selectbox("Channel", options=ALERT_CHANNELS, key="alert_ch_select")
+        a_phones_txt = st.text_input("Phones", value=st.session_state["alert_phones_raw"], key="alert_phones_input")
+        a_custom = st.text_area("Custom Message (leave blank for auto signal format)", value="", height=80, key="alert_custom_msg")
+        if st.button("📤 Dispatch Alert Now", key="btn_dispatch_alert"):
+            res_a = dispatch_bulk_pips_alert(
+                bridge_url=bridge_url,
+                bridge_secret=bridge_secret,
+                symbol=a_sym,
+                channel=a_ch,
+                phones=parse_phone_numbers(a_phones_txt),
+                custom_message=a_custom,
+                telem_info=telem.get(a_sym) or {},
+                timeout=req_timeout,
+                webhook_url=st.session_state["alert_webhook_url"],
+                emails=parse_emails(st.session_state["alert_emails_raw"]),
+                tiktok_targets=parse_list_items(st.session_state["alert_tiktok_targets_raw"]),
+                include_cta=bool(st.session_state["include_welcome_cta"]),
+                balance_usd=bal,
+            )
+            render_alert_feedback(res_a)
+
+    # Communication & Malika Chat Section
     needs_feed_count = sum(1 for t in st.session_state["chat_threads"] if t["status"] == "NEEDS_YOUR_FEED")
     comm_btn_label = (
         "💬 Hide Communication & Malika Chat"
@@ -1838,4 +1969,67 @@ def render_live_dashboard():
 
     if st.session_state["show_comm_chat_section"]:
         st.markdown("#### 💬 Malika Communication & Chat Machine")
-        m1
+        sim_c1, sim_c2, sim_c3 = st.columns([1.5, 1, 2.5])
+        with sim_c1:
+            sim_cust = st.text_input("Customer / Phone", value="+255712345678", key="sim_chat_cust")
+        with sim_c2:
+            sim_chan = st.selectbox("Channel", ["WHATSAPP", "SMS", "TELEGRAM", "EMAIL", "TIKTOK"], key="sim_chat_chan")
+        with sim_c3:
+            sim_msg = st.text_input("Simulate Incoming Customer Message", value="How can I join VIP signals?", key="sim_chat_msg")
+        if st.button("📥 Process Incoming Message", key="btn_process_chat"):
+            process_incoming_customer_chat(sim_cust, sim_chan, sim_msg, req_timeout)
+            st.rerun()
+
+        for th in st.session_state["chat_threads"]:
+            with st.expander(
+                f"[{th['status']}] {th['customer']} ({th['channel']}) · {th['updated_at']} — {th['customer_msg'][:45]}",
+                expanded=(th["status"] == "NEEDS_YOUR_FEED"),
+            ):
+                st.write(f"**Customer:** {th['customer_msg']}")
+                st.write(f"**Auto Reply:** {th['bot_reply']}")
+                feed_val = st.text_input(
+                    "Your Feed / Manual Reply",
+                    value=th.get("your_feed", ""),
+                    key=f"feed_input_{th['id']}",
+                )
+                if st.button("Save Feed & Mark Answered", key=f"save_feed_{th['id']}"):
+                    th["your_feed"] = feed_val
+                    th["status"] = "ANSWERED"
+                    th["updated_at"] = datetime.now().strftime("%H:%M:%S")
+                    reply_url = (
+                        st.session_state.get("reply_dispatch_webhook_url")
+                        or st.session_state.get("alert_webhook_url")
+                        or ""
+                    ).strip()
+                    if reply_url and feed_val.strip():
+                        send_make_webhook_alert(
+                            reply_url, f"{th['channel']}_MANUAL_FEED", th["customer"], "MALIKA_CHAT", feed_val.strip(), req_timeout
+                        )
+                    st.rerun()
+
+    # Open Positions & Logs / Ledger
+    if st.session_state["show_positions_section"]:
+        st.markdown("#### 📌 Open Positions")
+        positions = payload.get("positions") or payload.get("open_positions") or []
+        if positions:
+            st.dataframe(pd.DataFrame(positions), use_container_width=True, hide_index=True)
+        else:
+            st.caption("No open positions reported.")
+
+    if st.session_state["show_logs_ledger_section"]:
+        st.markdown("#### 📜 Trade History / Logs")
+        logs = payload.get("history") or payload.get("trades") or payload.get("logs") or []
+        if logs:
+            if isinstance(logs, list) and logs and isinstance(logs[0], dict):
+                df_logs = pd.DataFrame(logs)
+                if st.session_state.get("today_ledger_only"):
+                    today_str = datetime.now().strftime("%Y-%m-%d")
+                    df_logs = df_logs[df_logs.apply(lambda r: extract_row_date_str(r.to_dict()) == today_str, axis=1)]
+                st.dataframe(df_logs, use_container_width=True, hide_index=True)
+            else:
+                st.code("\n".join(str(x) for x in logs[-40:]), language="text")
+        else:
+            st.caption("No trade history or log entries available.")
+
+
+render_live_dashboard()
