@@ -9,8 +9,30 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="Malika Action Price Edge", layout="wide")
+st.set_page_config(
+    page_title="Malika Price Action Age",
+    page_icon="⚡",
+    layout="wide",
+)
 
+st.markdown(
+    """
+    <style>
+        .block-container {
+            padding-top: 1.5rem;
+            padding-bottom: 2rem;
+        }
+        [data-testid="stToolbar"] {
+            visibility: hidden;
+            height: 0px;
+        }
+        .stDeployButton {
+            display: none;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 try:
     from sms_alert import format_edge_alert, send_signal_sms
 except ImportError:
@@ -1784,7 +1806,7 @@ def render_live_dashboard():
         }}
         </style>
         <div class="hero-banner">
-            <div class="hero-title">⚡ Malika Pure Action Price Edge</div>
+            <div class="hero-title">⚡ Malika Price Action Edge</div>
             <div class="hero-sub">
                 Unified Daily Rotation + Top Priorities across Boom & Crash (D1+H4+H1 → M1 Action Px) and Major Forex + GOLD (D1+H4+H1 → H1 Action Px)
             </div>
