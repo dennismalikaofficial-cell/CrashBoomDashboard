@@ -527,7 +527,7 @@ def hydrate_from_payload(payload: dict, force: bool = False):
     if payload.get("auto_pick_cadence") in ("MINUTE", "HOURLY", "DAILY"):
         st.session_state["cfg_pick_cadence"] = payload["auto_pick_cadence"]
     if "auto_pick_count" in payload:
-        st.session_state["cfg_pick_count"] = max(1, min(int(payload["auto_pick_count"]), 2))
+        st.session_state["cfg_pick_count"] = max(1, min(int(payload["auto_pick_count"]), 5))
     if payload.get("htf_primary") in ("H1", "H4", "D1"):
         st.session_state["cfg_htf_primary"] = payload["htf_primary"]
     if "min_spike_score" in payload:
@@ -979,7 +979,6 @@ def dispatch_bulk_pips_alert(
     if channel in ("SMS_ONLY", "ALL_IN_ONE", "BOTH", "SMS") and phones:
         for phone in phones:
             one_ok, one_detail = send_africastalking_sms_alert(phone=phone, text=msg_text)
-
             if not one_ok and st.session_state.get("sms_http_url", "").strip():
                 http_ok, http_detail = send_sms_http_alert(
                     sms_url=st.session_state.get("sms_http_url", ""),
@@ -1107,6 +1106,8 @@ def dispatch_bulk_pips_alert(
     }
     st.session_state["last_alert_response"] = res_out
     return res_out
+
+
 def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret: str, timeout: int, balance_usd: float = 0.0):
     if not st.session_state.get("auto_sms_alerts_enabled"):
         return
@@ -1593,10 +1594,16 @@ with st.sidebar:
             options=cad_opts,
             index=cad_opts.index(st.session_state["cfg_pick_cadence"]),
         )
+
+        pick_options = [1, 2, 3, 4, 5]
+        current_pick = int(st.session_state.get("cfg_pick_count", 2))
+        if current_pick not in pick_options:
+            current_pick = 2
+
         st.session_state["cfg_pick_count"] = st.radio(
             "Top B/C Pairs Count",
-            options=[1, 2],
-            index=1 if int(st.session_state["cfg_pick_count"]) == 2 else 0,
+            options=pick_options,
+            index=pick_options.index(current_pick),
             horizontal=True,
         )
         st.divider()
