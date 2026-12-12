@@ -1806,7 +1806,7 @@ def render_live_dashboard():
         }}
         </style>
         <div class="hero-banner">
-            <div class="hero-title">⚡ Malika Price Action Edge</div>
+            <div class="hero-title">⚡ Malika Price Action Age</div>
             <div class="hero-sub">
                 Unified Daily Rotation + Top Priorities across Boom & Crash (D1+H4+H1 → M1 Action Px) and Major Forex + GOLD (D1+H4+H1 → H1 Action Px)
             </div>
