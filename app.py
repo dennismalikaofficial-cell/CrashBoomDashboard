@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta
 from email.message import EmailMessage
+import json
 import os
 import re
 import smtplib
+import urllib.request
 import pandas as pd
 import requests
 import streamlit as st
@@ -82,6 +84,7 @@ except ImportError:
 
 BRIDGE_URL_DEFAULT = "http://127.0.0.1:8000"
 BRIDGE_SECRET_DEFAULT = "dennis_secret_998877"
+SMS_SERVICE_URL = os.environ.get("SMS_SERVICE_URL", "http://127.0.0.1:8001").rstrip("/")
 DEFAULT_MAKE_WEBHOOK_URL = "https://hook.eu1.make.com/btqfgq3ftenrz9tcom95s4mul9papv0y"
 
 ALL_BOOM_CRASH = [
@@ -304,7 +307,7 @@ for k, v in {
             "channel": "WHATSAPP",
             "customer_msg": "Interested! How much is VIP and can I test Boom 1000 first?",
             "status": "NEEDS_YOUR_FEED",
-            "bot_reply": "Welcome to Malika Action Price Edge! Please wait a moment while I check your message and prepare the exact reply for you.",
+            "bot_reply": "Welcome to Malika Action Price Edge! Please wait a moment while I check your message and get the exact reply ready for you.",
             "your_feed": "",
             "updated_at": datetime.now().strftime("%H:%M:%S"),
         }
@@ -867,7 +870,7 @@ def process_incoming_customer_chat(customer: str, channel: str, customer_msg: st
     if needs_human:
         bot_reply = st.session_state.get(
             "chat_wait_reply_template",
-            "Welcome to Malika Action Price Edge! Please wait a moment while I check your message and get the exact reply ready for you.",
+            "Welcome to Malika Action Price Edge! Please wait a moment while I check your message and prepare the exact reply for you.",
         )
         status = "NEEDS_YOUR_FEED"
     else:
@@ -1082,8 +1085,6 @@ def dispatch_bulk_pips_alert(
     }
     st.session_state["last_alert_response"] = res_out
     return res_out
-
-
 def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret: str, timeout: int, balance_usd: float = 0.0):
     if not st.session_state.get("auto_sms_alerts_enabled"):
         return
@@ -1293,6 +1294,105 @@ def render_sr_levels_panel(symbol: str, info: dict, selected_tf: str):
             st.caption("No support levels below current price in this view.")
 
 
+def render_sms_pips_and_chat_panel(bridge_secret_val: str, symbol_options: list[str] | None = None):
+    st.divider()
+    st.markdown("#### 📱 Independent SMS Pips & Two-Way Chat (`sms_alert.py` :8001)")
+
+    chat_snap = {"auto_reply": True, "chat_history": []}
+    service_online = False
+    try:
+        resp = urllib.request.urlopen(f"{SMS_SERVICE_URL}/chat", timeout=2)
+        if 200 <= resp.status < 300:
+            chat_snap = json.loads(resp.read().decode("utf-8", errors="replace"))
+            service_online = True
+    except Exception:
+        pass
+
+    if not service_online:
+        st.caption(f"SMS service offline ({SMS_SERVICE_URL}) — run `python sms_alert.py` in its own terminal.")
+
+    auto_reply_val = st.checkbox(
+        "Auto-Reply to Incoming Customer SMS",
+        value=bool(chat_snap.get("auto_reply", True)),
+        key="sms_auto_reply_chk",
+    )
+    if service_online and auto_reply_val != bool(chat_snap.get("auto_reply", True)):
+        try:
+            req = urllib.request.Request(
+                f"{SMS_SERVICE_URL}/config",
+                data=json.dumps({"secret": bridge_secret_val, "auto_reply": auto_reply_val}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            urllib.request.urlopen(req, timeout=4)
+        except Exception as exc:
+            st.warning(f"Could not update auto-reply: {exc}")
+
+    msg_mode = st.radio(
+        "Choose Message Kind",
+        options=["PIPS", "CUSTOM"],
+        horizontal=True,
+        key="sms_msg_type_radio",
+    )
+
+    phone_input = st.text_input(
+        "Customer Phone (E.164)",
+        value="",
+        placeholder="+2557XXXXXXXX",
+        key="sms_customer_phone",
+    )
+
+    syms = symbol_options or ["GOLD", "EURUSD", "GBPUSD", "Boom 1000 Index", "Crash 1000 Index"]
+    selected_sym = "GOLD"
+    custom_txt = ""
+
+    if msg_mode == "PIPS":
+        selected_sym = st.selectbox("Symbol for Pips Alert", options=syms, key="sms_pips_symbol")
+    else:
+        custom_txt = st.text_area(
+            "Custom Message for Customers",
+            value="",
+            placeholder="Write anything your customers need to know...",
+            height=90,
+            key="sms_custom_text",
+        )
+
+    if st.button("Send via SMS Service", key="sms_send_btn", use_container_width=True):
+        payload = {
+            "secret": bridge_secret_val,
+            "message_type": msg_mode,
+            "symbol": selected_sym,
+            "phone_number": phone_input.strip(),
+            "custom_message": custom_txt.strip(),
+            "provider": "AUTO",
+        }
+        try:
+            req = urllib.request.Request(
+                f"{SMS_SERVICE_URL}/send",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                res_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if res_data.get("ok"):
+                st.success(f"Sent ({msg_mode}): {res_data.get('detail', '')}")
+            else:
+                st.error(res_data.get("error") or res_data.get("detail") or "SMS send failed")
+        except Exception as exc:
+            st.error(f"Request failed: {exc}")
+
+    st.markdown("**Live SMS Two-Way Chat Log**")
+    history = chat_snap.get("chat_history") or []
+    if not history:
+        st.caption("No SMS chat turns logged yet.")
+    else:
+        for turn in history[:12]:
+            direction = turn.get("dir", "IN")
+            who = "Bot -> Customer" if direction == "OUT" else f"Customer ({turn.get('phone', '')})"
+            st.markdown(f"`[{turn.get('time', '')}]` **{who}:** {turn.get('text', '')}")
+
+
 with st.sidebar:
     st.markdown("### 🎛️ Control Center")
 
@@ -1327,170 +1427,30 @@ with st.sidebar:
             except Exception as exc:
                 st.error(f"Bridge error: {exc}")
 
-    auto_spike_val = st.toggle("⚡ Auto Execution (B/C M1 + FX/GOLD H1)", value=bool(st.session_state["cfg_auto_mode"]))
+    auto_spike_val = st.toggle(
+        "⚡ Auto Execution (B/C M1 + FX/GOLD H1)",
+        value=bool(st.session_state["cfg_auto_mode"]),
+    )
     if auto_spike_val != bool(st.session_state["cfg_auto_mode"]):
         st.session_state["cfg_auto_mode"] = auto_spike_val
         try:
-            push_mode_settings(
-                bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
-            )
-            fetch_status(
-                bridge_url,
-                bridge_secret,
-                st.session_state["cfg_symbols"],
-                st.session_state["cfg_use_schedule"],
-                req_timeout,
-                force_hydrate=True,
-            )
+            push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+            st.toast(f"Auto Execution {'ON' if auto_spike_val else 'OFF'}")
         except Exception as exc:
-            st.error(f"Toggle update failed: {exc}")
+            st.error(f"Mode update failed: {exc}")
 
-    st.markdown("**Command Max Aligned Pairs (Capital Cap)**")
-    cur_cap_cmd = int(st.session_state.get("auto_order_max_products", 2))
-    cmd_cols = st.columns(5)
-    for idx_n, n_val in enumerate([1, 2, 3, 4, 5]):
-        with cmd_cols[idx_n]:
-            btn_type = "primary" if cur_cap_cmd == n_val else "secondary"
-            if st.button(f"{n_val}", key=f"cmd_pairs_btn_{n_val}", type=btn_type, use_container_width=True):
-                st.session_state["auto_order_max_products"] = n_val
-                try:
-                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
-                    fetch_status(
-                        bridge_url,
-                        bridge_secret,
-                        st.session_state["cfg_symbols"],
-                        st.session_state["cfg_use_schedule"],
-                        req_timeout,
-                        force_hydrate=True,
-                    )
-                    st.toast(f"Auto Execution set to {n_val} pair(s)")
-                except Exception as exc:
-                    st.error(f"Failed to set {n_val} pair(s): {exc}")
-
-    if st.session_state["cfg_auto_mode"]:
-        st.session_state["use_recommended_lot_for_auto"] = st.checkbox(
-            "Use Capital-Recommended Lot (incl. 300 Index)",
-            value=bool(st.session_state.get("use_recommended_lot_for_auto", True)),
-        )
-
-    with st.popover("📲 Africa's Talking SMS & Auto Alerts", use_container_width=True):
-        prev_sb = bool(st.session_state["at_use_sandbox"])
-        new_sb = st.toggle("Use AT Sandbox (Simulator)", value=prev_sb)
-        if new_sb != prev_sb:
-            st.session_state["at_use_sandbox"] = new_sb
-            st.session_state["sms_live_verified"] = False
-
-        prev_user = st.session_state["at_username"]
-        new_user = st.text_input(
-            "AT Username",
-            value="sandbox" if st.session_state["at_use_sandbox"] else prev_user,
-            disabled=bool(st.session_state["at_use_sandbox"]),
-        )
-        if not st.session_state["at_use_sandbox"] and new_user != prev_user:
-            st.session_state["at_username"] = new_user
-            st.session_state["sms_live_verified"] = False
-
-        prev_key = st.session_state["at_api_key"]
-        new_key = st.text_input(
-            "AT API Key (or leave blank to load from .env / AT_API_KEY)",
-            value=prev_key,
-            type="password",
-        )
-        if new_key != prev_key:
-            st.session_state["at_api_key"] = new_key
-            st.session_state["sms_live_verified"] = False
-
-        if not st.session_state["at_use_sandbox"]:
-            prev_sid = st.session_state["at_sender_id"]
-            new_sid = st.text_input(
-                "Live Sender ID / Shortcode (optional)",
-                value=prev_sid,
-            )
-            if new_sid != prev_sid:
-                st.session_state["at_sender_id"] = new_sid
-                st.session_state["sms_live_verified"] = False
-
-        st.session_state["alert_phones_raw"] = st.text_area(
-            "SMS / Alert Recipients (1 or many, comma/newline separated)",
-            value=st.session_state["alert_phones_raw"],
-            height=75,
-            key="sidebar_at_phones",
-        )
-        st.session_state["auto_sms_alerts_enabled"] = st.toggle(
-            "Auto-Send SMS on New BUY/SELL Signals",
-            value=bool(st.session_state["auto_sms_alerts_enabled"]),
-        )
-        st.session_state["auto_sms_channel"] = st.selectbox(
-            "Auto Alert Channel",
-            options=["SMS_ONLY", "ALL_IN_ONE"],
-            index=0 if st.session_state["auto_sms_channel"] == "SMS_ONLY" else 1,
-        )
-        if st.button("🧪 Send Test SMS Now", use_container_width=True):
-            test_phones = parse_phone_numbers(st.session_state["alert_phones_raw"])
-            if not test_phones:
-                st.session_state["last_sms_test"] = {
-                    "ok": False,
-                    "summary": "0/0 accepted",
-                    "detail": "Enter at least one valid phone number first.",
-                }
-            else:
-                cur_bal = float((st.session_state.get("last_payload") or {}).get("balance") or 0.0)
-                res_test = dispatch_bulk_pips_alert(
-                    bridge_url=bridge_url,
-                    bridge_secret=bridge_secret,
-                    symbol="Boom 1000 Index",
-                    channel="SMS_ONLY",
-                    phones=test_phones,
-                    custom_message=format_edge_alert(
-                        "Boom 1000 Index", "BUY", "14250.00", "14210.00", "14330.00", "Test SMS"
-                    ),
-                    telem_info={},
-                    timeout=req_timeout,
-                    webhook_url=st.session_state["alert_webhook_url"],
-                    include_cta=False,
-                    balance_usd=cur_bal,
-                )
-                details_str = " | ".join(
-                    f"{r['phone']}: {r['detail']}" for r in (res_test.get("results") or [])
-                ) or (res_test.get("error") or "Test SMS failed")
-                test_record = {
-                    "ok": bool(res_test.get("ok")),
-                    "summary": f"{res_test.get('sent_count', 0)}/{res_test.get('total_phones', 0)} accepted",
-                    "detail": details_str,
-                }
-                st.session_state["last_sms_test"] = test_record
-                if res_test.get("ok") and not st.session_state["at_use_sandbox"]:
-                    st.session_state["sms_live_verified"] = True
-
-        latest_sms_test = st.session_state.get("last_sms_test")
-        if latest_sms_test:
-            if latest_sms_test["ok"]:
-                st.success(f"{latest_sms_test['summary']} — {latest_sms_test['detail']}")
-            else:
-                st.error(f"{latest_sms_test['summary']} — {latest_sms_test['detail']}")
-
-    latest_sms_test_sidebar = st.session_state.get("last_sms_test")
-    if latest_sms_test_sidebar:
-        if latest_sms_test_sidebar["ok"]:
-            st.caption(f"✅ Last SMS Test: {latest_sms_test_sidebar['summary']} ({latest_sms_test_sidebar['detail']})")
-        else:
-            st.caption(f"⚠️ Last SMS Test: {latest_sms_test_sidebar['summary']} ({latest_sms_test_sidebar['detail']})")
-
-    with st.popover("📰 Forex News Guard", use_container_width=True):
+    with st.popover("📰 Economic News Guard", use_container_width=True):
         st.session_state["cfg_news_on"] = st.toggle(
-            "Enable Forex News Lockout", value=st.session_state["cfg_news_on"]
+            "Enable News Guard", value=bool(st.session_state["cfg_news_on"])
         )
-        n1, n2 = st.columns(2)
-        with n1:
-            st.session_state["cfg_news_pre_min"] = st.number_input(
-                "Lock Before (min)", min_value=1, max_value=240, value=int(st.session_state["cfg_news_pre_min"]), step=5
-            )
-        with n2:
-            st.session_state["cfg_news_post_min"] = st.number_input(
-                "Lock After (min)", min_value=0, max_value=120, value=int(st.session_state["cfg_news_post_min"]), step=5
-            )
-        st.session_state["cfg_news_block_bc"] = st.toggle(
-            "Also Pause Boom/Crash During News", value=st.session_state["cfg_news_block_bc"]
+        st.session_state["cfg_news_pre_min"] = st.number_input(
+            "Lock Before Event (min)", min_value=1, max_value=240, value=int(st.session_state["cfg_news_pre_min"])
+        )
+        st.session_state["cfg_news_post_min"] = st.number_input(
+            "Lock After Event (min)", min_value=0, max_value=240, value=int(st.session_state["cfg_news_post_min"])
+        )
+        st.session_state["cfg_news_block_bc"] = st.checkbox(
+            "Also Pause Boom/Crash on High News", value=bool(st.session_state["cfg_news_block_bc"])
         )
 
         st.divider()
@@ -2159,11 +2119,11 @@ def render_live_dashboard():
                     )
 
                 st.divider()
-                st.markdown("**3. Optional HTTP SMS Fallback**")
-                s_c1, s_c2, s_c3 = st.columns([3, 1, 2])
+                st.markdown("**3. Custom SMS HTTP Gateway**")
+                s_c1, s_c2, s_c3 = st.columns([2.2, 1, 1.8])
                 with s_c1:
                     st.session_state["sms_http_url"] = st.text_input(
-                        "Custom SMS HTTP Gateway URL (optional)",
+                        "Custom SMS Gateway URL",
                         value=st.session_state["sms_http_url"],
                     )
                 with s_c2:
@@ -2265,6 +2225,10 @@ def render_live_dashboard():
     if st.session_state["show_comm_chat_section"]:
         with st.container(border=True):
             st.markdown("#### 💬 Malika Communication & Chat Machine")
+            render_sms_pips_and_chat_panel(
+                bridge_secret_val=bridge_secret,
+                symbol_options=list(dict.fromkeys(list(telem.keys()) + ALL_ALERT_SYMBOLS)),
+            )
             with st.expander("⚙️ Editable Auto-Reply Keywords & Templates", expanded=False):
                 st.session_state["chat_auto_keywords_raw"] = st.text_area(
                     "Instant Auto-Reply Keywords (comma-separated — messages matching these get an instant reply without '?' )",
