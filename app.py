@@ -33,6 +33,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
 try:
     from sms_alert import format_edge_alert, send_signal_sms
 except ImportError:
@@ -369,6 +370,7 @@ for k, v in {
     "cfg_htf_trend_on": True,
     "cfg_htf_primary": "H1",
     "cfg_htf_confirm_h4_d1": True,
+    "cfg_htf_strict_all": True,
     "cfg_m1_pullback_filter": True,
     "cfg_min_spike_score": 62,
     "cfg_min_fx_score": 65,
@@ -389,13 +391,6 @@ for k, v in {
 }.items():
     if k not in st.session_state:
         st.session_state[k] = v
-
-
-def pill_html(label: str, is_on: bool, detail: str = "", accent: str = "emerald") -> str:
-    state_txt = f"ON{f' ({detail})' if detail else ''}" if is_on else "OFF"
-    cls = f"pill-on-{accent}" if is_on else "pill-off"
-    icon = "⚡" if (is_on and accent == "amber") else ("🟢" if is_on else "⚪")
-    return f'<span class="{cls}">{icon} {label}: {state_txt}</span>'
 
 
 def parse_phone_numbers(raw_text: str, uploaded_file=None) -> list[str]:
@@ -509,6 +504,7 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         "news_block_boom_crash": "cfg_news_block_bc",
         "htf_trend_enabled": "cfg_htf_trend_on",
         "htf_confirm_h4_d1": "cfg_htf_confirm_h4_d1",
+        "htf_strict_all_tf": "cfg_htf_strict_all",
         "m1_pullback_filter": "cfg_m1_pullback_filter",
         "h1_sl_tp_enabled": "cfg_h1_sl_tp_on",
         "trailing_sl_enabled": "cfg_trail_sl_on",
@@ -623,6 +619,7 @@ def push_mode_settings(
         "htf_trend_enabled": bool(st.session_state["cfg_htf_trend_on"]),
         "htf_primary": st.session_state["cfg_htf_primary"],
         "htf_confirm_h4_d1": bool(st.session_state["cfg_htf_confirm_h4_d1"]),
+        "htf_strict_all_tf": bool(st.session_state.get("cfg_htf_strict_all", True)),
         "m1_pullback_filter": bool(st.session_state["cfg_m1_pullback_filter"]),
         "min_spike_score": int(st.session_state["cfg_min_spike_score"]),
         "min_fx_score": int(st.session_state["cfg_min_fx_score"]),
@@ -1646,6 +1643,10 @@ with st.sidebar:
         st.session_state["cfg_htf_confirm_h4_d1"] = st.toggle(
             "Confirm H1 with H4 / D1 Trend", value=bool(st.session_state["cfg_htf_confirm_h4_d1"])
         )
+        st.session_state["cfg_htf_strict_all"] = st.toggle(
+            "Strict All-TF Alignment (D1 + H4 + H1 Must Match)",
+            value=bool(st.session_state.get("cfg_htf_strict_all", True)),
+        )
         st.session_state["cfg_m1_pullback_filter"] = st.toggle(
             "M1 Pullback / Structure Filter", value=bool(st.session_state["cfg_m1_pullback_filter"])
         )
@@ -1738,190 +1739,46 @@ def render_live_dashboard():
             st.error(f"Bridge connection waiting: {exc}")
 
     payload = st.session_state.get("last_payload") or {}
-    live_auto = payload.get("auto_mode", st.session_state["cfg_auto_mode"])
-    live_fx_auto = payload.get("forex_auto_enabled", st.session_state["cfg_fx_auto"])
-    live_pick = payload.get("auto_pick_enabled", st.session_state["cfg_auto_pick"])
-    live_rot = payload.get("use_daily_schedule", st.session_state["cfg_use_schedule"])
-    live_news_on = payload.get("news_guard_enabled", st.session_state["cfg_news_on"])
-    news_status = payload.get("news_status") or {}
-    live_htf_on = payload.get("htf_trend_enabled", st.session_state["cfg_htf_trend_on"])
-    live_h1_sl_tp = payload.get("h1_sl_tp_enabled", st.session_state["cfg_h1_sl_tp_on"])
-    live_trail_sl = payload.get("trailing_sl_enabled", st.session_state["cfg_trail_sl_on"])
-    live_active_syms = payload.get("active_symbols") or st.session_state["cfg_symbols"]
-    live_active_fx = payload.get("active_fx_symbols") or ["EURUSD", "GBPUSD", "GOLD"]
-    active_max_pairs = int(payload.get("max_concurrent_symbols", st.session_state.get("auto_order_max_products", 2)))
-
-    hero_grad = (
-        "linear-gradient(120deg, #064e3b 0%, #0f766e 52%, #b45309 100%)"
-        if live_auto
-        else "linear-gradient(120deg, #0f172a 0%, #1e3a8a 55%, #0e7490 100%)"
-    )
-    border_glow = "#34d399" if live_auto else "#38bdf8"
-
-    st.markdown(
-        f"""
-        <style>
-        .block-container {{ padding-top: 2.0rem !important; }}
-        .hero-banner {{
-            background: {hero_grad};
-            border: 1px solid {border_glow};
-            border-radius: 16px;
-            padding: 18px 22px;
-            color: #ffffff;
-            margin-bottom: 12px;
-            box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
-        }}
-        .hero-title {{
-            font-size: 2.05rem;
-            font-weight: 900;
-            line-height: 1.15;
-            letter-spacing: -0.01em;
-            margin: 0;
-            color: #ffffff;
-        }}
-        .hero-sub {{
-            font-size: 0.92rem;
-            opacity: 0.95;
-            margin-top: 6px;
-            color: #f8fafc;
-        }}
-        .status-strip {{ display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px; }}
-        .pill-on-emerald {{
-            background: #dcfce7; color: #065f46; border: 1px solid #34d399;
-            padding: 4px 11px; border-radius: 999px; font-size: 0.82rem; font-weight: 700;
-        }}
-        .pill-on-amber {{
-            background: #fef3c7; color: #92400e; border: 1px solid #f59e0b;
-            padding: 4px 11px; border-radius: 999px; font-size: 0.82rem; font-weight: 700;
-        }}
-        .pill-off {{
-            background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1;
-            padding: 4px 10px; border-radius: 999px; font-size: 0.82rem; font-weight: 600;
-        }}
-        .news-alert-banner {{
-            background: linear-gradient(90deg, #7f1d1d 0%, #991b1b 60%, #b45309 100%);
-            border: 1px solid #fca5a5;
-            border-radius: 10px;
-            padding: 10px 14px;
-            color: #ffffff;
-            font-weight: 700;
-            margin-bottom: 10px;
-        }}
-        .tool-slot {{
-            margin-top: 8px;
-            margin-bottom: 8px;
-        }}
-        </style>
-        <div class="hero-banner">
-            <div class="hero-title">⚡ Malika Price Action Age</div>
-            <div class="hero-sub">
-                Unified Daily Rotation + Top Priorities across Boom & Crash (D1+H4+H1 → M1 Action Px) and Major Forex + GOLD (D1+H4+H1 → H1 Action Px)
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    if news_status.get("any_active") and news_status.get("banner_text"):
-        st.markdown(
-            f'<div class="news-alert-banner">🚨 {news_status["banner_text"]}</div>',
-            unsafe_allow_html=True,
-        )
-
-    for warn in (payload.get("exit_warnings") or [])[-2:]:
-        if isinstance(warn, dict) and warn.get("message"):
-            st.warning(f"⚠️ {warn['message']}")
-
-    sync_label = st.session_state.get("last_sync_time") or datetime.now().strftime("%H:%M:%S")
-    news_detail = (
-        f"LOCKED: {', '.join(news_status.get('blocked_currencies', []))}"
-        if news_status.get("any_active")
-        else f"{st.session_state['cfg_news_pre_min']}m Guard"
-    )
-    algo_ok = bool(payload.get("algo_trading_allowed", True))
-    pills_markup = (
-        '<div class="status-strip">'
-        + pill_html("Auto Mode", bool(live_auto), f"Max {active_max_pairs} Pair(s)", accent="amber")
-        + pill_html("MT5 Algo", algo_ok, "Ready" if algo_ok else "Enable in MT5", accent="emerald")
-        + pill_html("News Guard", bool(live_news_on), news_detail, accent="amber")
-        + pill_html("FX + GOLD H1", bool(live_fx_auto), "5 Pairs", accent="emerald")
-        + pill_html("Auto-Pick", bool(live_pick), st.session_state["cfg_pick_cadence"], accent="emerald")
-        + pill_html("Rotation", bool(live_rot), payload.get("schedule_day") or datetime.now().strftime("%A"), accent="emerald")
-        + pill_html("HTF Trend", bool(live_htf_on), st.session_state["cfg_htf_primary"], accent="emerald")
-        + pill_html("SL/TP", bool(live_h1_sl_tp), f"1:{st.session_state['cfg_h1_tp_rr']}", accent="emerald")
-        + pill_html("Trail SL", bool(live_trail_sl), f"+${st.session_state['cfg_trail_start_usd']:.2f}", accent="emerald")
-        + f'<span class="pill-off">🕒 Synced {sync_label}</span>'
-        + "</div>"
-    )
-    st.markdown(pills_markup, unsafe_allow_html=True)
-
-    c1, c2, c3, c4 = st.columns(4)
     balance_val = float(payload.get("balance") or 0.0)
-    equity_val = float(payload.get("equity") or 0.0)
-    day_pl_val = float(payload.get("daily_pl_usd") or 0.0)
-    day_max_loss = float(payload.get("daily_max_loss_usd") or 0.0)
     open_trades = payload.get("open_trades") or []
     telem = payload.get("symbol_telemetry") or {}
+    live_active_syms = payload.get("active_symbols") or payload.get("picked_symbols") or st.session_state["cfg_symbols"]
+    live_active_fx = payload.get("active_fx_symbols") or payload.get("picked_fx_symbols") or ["EURUSD", "GBPUSD", "GOLD"]
 
-    if isinstance(telem, dict) and telem:
-        maybe_send_automatic_signal_sms(telem, bridge_url, bridge_secret, req_timeout, balance_usd=balance_val)
+    maybe_send_automatic_signal_sms(telem, bridge_url, bridge_secret, req_timeout, balance_usd=balance_val)
 
-    with c1:
-        st.metric(
-            "MT5 Status",
-            "CONNECTED" if payload.get("status") == "connected" else "DISCONNECTED",
-            delta="Ready" if algo_ok else "Algo Disabled in MT5",
+    st.markdown("## ⚡ Live Market Telemetry & Action Signals")
+
+    f_col1, f_col2, f_col3 = st.columns([2, 1.5, 2.5])
+    with f_col1:
+        st.session_state["telem_filter"] = st.radio(
+            "Market Scope",
+            options=["All Markets", "Boom & Crash (M1)", "Major Forex & GOLD (H1)"],
+            index=["All Markets", "Boom & Crash (M1)", "Major Forex & GOLD (H1)"].index(
+                st.session_state.get("telem_filter", "All Markets")
+            ),
+            horizontal=True,
+            key="telem_scope_radio",
         )
-    with c2:
-        st.metric("Balance", f"${balance_val:,.2f}", delta=f"Today: {day_pl_val:+.2f}$ / -${day_max_loss:.2f}")
-    with c3:
-        st.metric("Equity", f"${equity_val:,.2f}", delta=f"{equity_val - balance_val:+.2f}")
-    with c4:
-        st.metric("Open Positions", len(open_trades))
+    with f_col2:
+        st.session_state["telem_actionable_only"] = st.toggle(
+            "⚡ Actionable Only (BUY/SELL)",
+            value=bool(st.session_state.get("telem_actionable_only", False)),
+            key="telem_act_toggle",
+        )
+    with f_col3:
+        st.session_state["telem_search"] = st.text_input(
+            "Search Telemetry",
+            value=st.session_state.get("telem_search", ""),
+            placeholder="Filter by symbol, Engulfing, BOS, Marubozu...",
+            key="telem_search_box",
+        )
 
-    st.caption(
-        f"🎯 **Top Boom/Crash Priorities:** {', '.join(clean_bc_list(live_active_syms))}  |  "
-        f"💱 **Top Forex/GOLD Priorities:** {', '.join(live_active_fx)}  |  "
-        f"⚡ **Auto Order Cap:** {active_max_pairs} aligned pair(s)"
-    )
+    telem_keys = list(telem.keys()) if telem else ALL_ALERT_SYMBOLS
 
-    if isinstance(telem, dict) and telem:
-        telem_keys = list(telem.keys())
-
-        if st.session_state["selected_pips_symbol"] not in telem_keys:
-            st.session_state["selected_pips_symbol"] = (
-                "Boom 1000 Index" if "Boom 1000 Index" in telem_keys else telem_keys[0]
-            )
-        if st.session_state["selected_sr_symbol"] not in telem_keys:
-            st.session_state["selected_sr_symbol"] = (
-                "Boom 500 Index" if "Boom 500 Index" in telem_keys else telem_keys[0]
-            )
-
-        st.markdown("### 📡 Live Market Telemetry & Action Signals")
-        f_col1, f_col2, f_col3 = st.columns([2, 1.5, 2.5])
-        with f_col1:
-            st.session_state["telem_filter"] = st.radio(
-                "Market View",
-                options=["All Markets", "Boom & Crash (M1)", "Major Forex & GOLD (H1)"],
-                index=["All Markets", "Boom & Crash (M1)", "Major Forex & GOLD (H1)"].index(
-                    st.session_state["telem_filter"]
-                ),
-                horizontal=True,
-                label_visibility="collapsed",
-            )
-        with f_col2:
-            st.session_state["telem_actionable_only"] = st.toggle(
-                "⚡ Actionable Only (BUY/SELL)",
-                value=bool(st.session_state.get("telem_actionable_only", False)),
-            )
-        with f_col3:
-            st.session_state["telem_search"] = st.text_input(
-                "Search Symbol / Pattern",
-                value=st.session_state.get("telem_search", ""),
-                placeholder="Filter by symbol, Engulfing, BOS, Marubozu...",
-                label_visibility="collapsed",
-            )
-
+    if not telem:
+        st.info("Waiting for live instrument telemetry from MT5 bridge...")
+    else:
         rows = []
         active_set = set(clean_bc_list(live_active_syms)) | set(live_active_fx)
         search_q = (st.session_state.get("telem_search") or "").strip().lower()
@@ -2029,217 +1886,189 @@ def render_live_dashboard():
     if st.session_state["show_alert_section"]:
         with st.container(border=True):
             alert_sym_options = list(dict.fromkeys(list(telem.keys()) + ALL_ALERT_SYMBOLS))
-            default_alert_sym = (
-                st.session_state["selected_pips_symbol"]
-                if st.session_state["selected_pips_symbol"] in alert_sym_options
-                else alert_sym_options[0]
+            ac1, ac2 = st.columns([2, 2])
+            with ac1:
+                alert_symbol = st.selectbox("Signal Symbol", options=alert_sym_options, index=0)
+            with ac2:
+                ch_idx = (
+                    ALERT_CHANNELS.index(st.session_state["alert_channel_selected"])
+                    if st.session_state["alert_channel_selected"] in ALERT_CHANNELS
+                    else 0
+                )
+                alert_channel = st.selectbox("Channel", options=ALERT_CHANNELS, index=ch_idx)
+                st.session_state["alert_channel_selected"] = alert_channel
+
+            st.session_state["alert_phones_raw"] = st.text_area(
+                "Phone Numbers (for WhatsApp & SMS — comma, space, or newline separated)",
+                value=st.session_state["alert_phones_raw"],
+                height=75,
+                placeholder="+255712345678, +255754321098",
             )
-            a_col1, a_col2 = st.columns([2, 2])
-            with a_col1:
-                alert_sym = st.selectbox(
-                    "Signal Instrument",
-                    options=alert_sym_options,
-                    index=alert_sym_options.index(default_alert_sym),
-                    key="pips_alert_symbol_box",
-                )
-            with a_col2:
-                alert_ch = st.selectbox(
-                    "Delivery Channel",
-                    options=ALERT_CHANNELS,
-                    index=ALERT_CHANNELS.index(st.session_state["alert_channel_selected"]),
-                    key="pips_alert_channel_box",
-                )
-                st.session_state["alert_channel_selected"] = alert_ch
+            phones_file = st.file_uploader("Or Upload Phone List (.csv / .txt)", type=["csv", "txt"])
+            parsed_phones = parse_phone_numbers(st.session_state["alert_phones_raw"], phones_file)
 
-            p_col1, p_col2 = st.columns([3, 2])
-            with p_col1:
-                st.session_state["alert_phones_raw"] = st.text_area(
-                    "Phone Numbers (WhatsApp & SMS — comma, space, or newline separated)",
-                    value=st.session_state["alert_phones_raw"],
-                    height=85,
-                    placeholder="+255713633111, +254700000002",
-                    key="bulk_phones_textarea",
-                )
-            with p_col2:
-                uploaded_phones_file = st.file_uploader(
-                    "Or Upload Contacts (.txt / .csv)",
-                    type=["txt", "csv"],
-                    key="bulk_phones_file",
-                )
-                st.session_state["include_welcome_cta"] = st.checkbox(
-                    "Include Welcome & Reply Invitation",
-                    value=bool(st.session_state.get("include_welcome_cta", True)),
-                )
-
-            m_col1, m_col2 = st.columns([3, 2])
-            with m_col1:
-                st.session_state["alert_emails_raw"] = st.text_input(
-                    "Email Recipients (comma/space separated)",
-                    value=st.session_state["alert_emails_raw"],
-                    placeholder="trader1@example.com, vip@example.com",
-                )
-            with m_col2:
-                st.session_state["alert_tiktok_targets_raw"] = st.text_input(
-                    "TikTok Handles / Targets (optional)",
-                    value=st.session_state["alert_tiktok_targets_raw"],
-                    placeholder="@malika_vip, @trader_handle",
-                )
-
-            parsed_phones = parse_phone_numbers(st.session_state["alert_phones_raw"], uploaded_phones_file)
+            st.session_state["alert_emails_raw"] = st.text_input(
+                "Email Recipients (for Email / ALL_IN_ONE)",
+                value=st.session_state["alert_emails_raw"],
+                placeholder="trader1@example.com, trader2@example.com",
+            )
             parsed_emails = parse_emails(st.session_state["alert_emails_raw"])
-            parsed_tiktoks = parse_list_items(st.session_state["alert_tiktok_targets_raw"])
-            parsed_tg = parse_list_items(st.session_state.get("tg_chat_ids_raw", ""))
 
-            st.caption(
-                f"📋 Ready Targets → **Phones:** {len(parsed_phones)} | **Telegram IDs:** {len(parsed_tg)} | "
-                f"**Emails:** {len(parsed_emails)} | **TikTok:** {len(parsed_tiktoks)}"
+            st.session_state["alert_tiktok_targets_raw"] = st.text_input(
+                "TikTok Audience / Campaign Labels (optional)",
+                value=st.session_state["alert_tiktok_targets_raw"],
+                placeholder="vip_boom_crash_group",
+            )
+            parsed_tiktok = parse_list_items(st.session_state["alert_tiktok_targets_raw"])
+
+            st.session_state["include_welcome_cta"] = st.checkbox(
+                "Include Welcome & Reply Invitation ('Send back your reply right here')",
+                value=bool(st.session_state["include_welcome_cta"]),
             )
 
-            with st.expander("⚙️ Channel Connectors (Africa's Talking SMS, WhatsApp, Telegram, Email & TikTok)", expanded=False):
-                st.markdown("**1. Africa's Talking SMS (Primary SMS Engine)**")
-                at_c1, at_c2, at_c3 = st.columns([1.2, 1.4, 2.4])
-                with at_c1:
-                    sb_now = st.toggle(
-                        "Sandbox Mode",
-                        value=bool(st.session_state["at_use_sandbox"]),
-                        key="exp_at_sandbox",
-                    )
-                    if sb_now != bool(st.session_state["at_use_sandbox"]):
-                        st.session_state["at_use_sandbox"] = sb_now
-                        st.session_state["sms_live_verified"] = False
-                with at_c2:
-                    u_now = st.text_input(
-                        "AT Username",
-                        value="sandbox" if st.session_state["at_use_sandbox"] else st.session_state["at_username"],
-                        disabled=bool(st.session_state["at_use_sandbox"]),
-                        key="exp_at_user",
-                    )
-                    if not st.session_state["at_use_sandbox"] and u_now != st.session_state["at_username"]:
-                        st.session_state["at_username"] = u_now
-                        st.session_state["sms_live_verified"] = False
-                with at_c3:
-                    k_now = st.text_input(
-                        "AT API Key (or .env AT_API_KEY)",
-                        value=st.session_state["at_api_key"],
-                        type="password",
-                        key="exp_at_key",
-                    )
-                    if k_now != st.session_state["at_api_key"]:
-                        st.session_state["at_api_key"] = k_now
-                        st.session_state["sms_live_verified"] = False
+            info_for_sym = telem.get(alert_symbol) or {}
+            default_msg = build_default_alert_message(
+                alert_symbol, info_for_sym, include_cta=st.session_state["include_welcome_cta"], balance_usd=balance_val
+            )
+            custom_msg = st.text_area("Message Preview / Custom Text", value=default_msg, height=160)
 
-                st.divider()
-                st.markdown("**2. Make / Custom Webhook (WhatsApp & Multi-Channel Router)**")
+            with st.expander("⚙️ Channel Gateways (Make Webhook, WhatsApp, Africa's Talking SMS, HTTP SMS, Telegram, Email, TikTok)"):
                 st.session_state["alert_webhook_url"] = st.text_input(
-                    "Webhook URL (Pre-filled with your Make Webhook)",
-                    value=st.session_state["alert_webhook_url"],
+                    "Make / Zapier / Custom Webhook URL", value=st.session_state["alert_webhook_url"]
                 )
-                wa_c1, wa_c2 = st.columns(2)
-                with wa_c1:
-                    st.session_state["wa_gateway_url"] = st.text_input(
-                        "Direct WhatsApp Gateway URL (optional)",
-                        value=st.session_state["wa_gateway_url"],
+                st.session_state["wa_gateway_url"] = st.text_input(
+                    "Direct WhatsApp Gateway URL (optional)", value=st.session_state["wa_gateway_url"]
+                )
+                st.session_state["wa_gateway_token"] = st.text_input(
+                    "Direct WhatsApp Gateway Token (optional)", value=st.session_state["wa_gateway_token"], type="password"
+                )
+                st.session_state["alert_wa_token"] = st.text_input(
+                    "Meta WhatsApp Cloud Token (optional)", value=st.session_state["alert_wa_token"], type="password"
+                )
+                st.session_state["alert_wa_phone_id"] = st.text_input(
+                    "Meta WhatsApp Phone Number ID (optional)", value=st.session_state["alert_wa_phone_id"]
+                )
+                st.divider()
+                st.markdown("**Africa's Talking SMS (`sms_alert.py`)**")
+                st.session_state["at_use_sandbox"] = st.toggle(
+                    "Use Africa's Talking Sandbox (OFF = Live SMS)",
+                    value=bool(st.session_state.get("at_use_sandbox", True)),
+                )
+                st.session_state["at_username"] = st.text_input(
+                    "AT Username (use 'sandbox' for sandbox, or your live AT app username)",
+                    value=st.session_state.get("at_username", "sandbox"),
+                )
+                st.session_state["at_api_key"] = st.text_input(
+                    "AT API Key (or set AT_API_KEY in .env)",
+                    value=st.session_state.get("at_api_key", ""),
+                    type="password",
+                )
+                st.session_state["at_sender_id"] = st.text_input(
+                    "AT Sender ID (live only, optional)",
+                    value=st.session_state.get("at_sender_id", ""),
+                )
+
+                t_col1, t_col2 = st.columns([2, 1])
+                with t_col1:
+                    test_sms_phone = st.text_input(
+                        "Test SMS Recipient Phone (E.164)",
+                        value=parsed_phones[0] if parsed_phones else "+255713633111",
+                        key="at_test_phone_input",
                     )
-                with wa_c2:
-                    st.session_state["wa_gateway_token"] = st.text_input(
-                        "Direct WhatsApp Bearer Token (optional)",
-                        value=st.session_state["wa_gateway_token"],
-                        type="password",
+                with t_col2:
+                    st.markdown("<br>", unsafe_allow_html=True)
+                    if st.button("🧪 Send Test SMS Now", key="at_send_test_btn", use_container_width=True):
+                        test_txt = f"Malika Action Price Edge test alert ({'Sandbox' if st.session_state.get('at_use_sandbox', True) else 'Live'})"
+                        ok_t, det_t = send_africastalking_sms_alert(test_sms_phone.strip(), test_txt)
+                        st.session_state["last_sms_test"] = {
+                            "time": datetime.now().strftime("%H:%M:%S"),
+                            "phone": test_sms_phone.strip(),
+                            "ok": ok_t,
+                            "detail": det_t,
+                        }
+                        if ok_t and not st.session_state.get("at_use_sandbox", True):
+                            st.session_state["sms_live_verified"] = True
+
+                last_test = st.session_state.get("last_sms_test")
+                if last_test:
+                    if last_test["ok"]:
+                        st.success(f"[{last_test['time']}] Test SMS to {last_test['phone']} -> {last_test['detail']}")
+                    else:
+                        st.error(f"[{last_test['time']}] Test SMS to {last_test['phone']} -> {last_test['detail']}")
+
+                st.session_state["auto_sms_alerts_enabled"] = st.toggle(
+                    "⚡ Auto-Send SMS/Alert When New BUY/SELL Signal Appears",
+                    value=bool(st.session_state.get("auto_sms_alerts_enabled", False)),
+                )
+                auto_ch_opts = ["SMS_ONLY", "WHATSAPP_ONLY", "ALL_IN_ONE", "TELEGRAM"]
+                cur_auto_ch = st.session_state.get("auto_sms_channel", "SMS_ONLY")
+                st.session_state["auto_sms_channel"] = st.selectbox(
+                    "Auto-Alert Channel",
+                    options=auto_ch_opts,
+                    index=auto_ch_opts.index(cur_auto_ch) if cur_auto_ch in auto_ch_opts else 0,
+                )
+                last_auto = st.session_state.get("last_auto_sms_status")
+                if last_auto:
+                    st.caption(
+                        f"Last Auto-Alert [{last_auto['time']}]: {last_auto['symbol']} {last_auto['action']} "
+                        f"({'OK' if last_auto['ok'] else 'CHECK'}) — {last_auto['summary']}"
                     )
 
                 st.divider()
-                st.markdown("**3. Custom SMS HTTP Gateway**")
-                s_c1, s_c2, s_c3 = st.columns([2.2, 1, 1.8])
-                with s_c1:
-                    st.session_state["sms_http_url"] = st.text_input(
-                        "Custom SMS Gateway URL",
-                        value=st.session_state["sms_http_url"],
-                    )
-                with s_c2:
-                    st.session_state["sms_http_method"] = st.selectbox(
-                        "Method",
-                        options=["POST", "GET"],
-                        index=0 if st.session_state["sms_http_method"] == "POST" else 1,
-                    )
-                with s_c3:
-                    st.session_state["sms_http_api_key"] = st.text_input(
-                        "Custom SMS API Key / Token",
-                        value=st.session_state["sms_http_api_key"],
-                        type="password",
-                    )
-
+                st.session_state["sms_http_url"] = st.text_input(
+                    "Fallback HTTP SMS Gateway URL (optional)", value=st.session_state["sms_http_url"]
+                )
+                st.session_state["sms_http_method"] = st.selectbox(
+                    "HTTP SMS Method", ["POST", "GET"], index=0 if st.session_state["sms_http_method"] == "POST" else 1
+                )
+                st.session_state["sms_http_api_key"] = st.text_input(
+                    "HTTP SMS API Key / Token (optional)", value=st.session_state["sms_http_api_key"], type="password"
+                )
+                st.session_state["sms_http_sender_id"] = st.text_input(
+                    "SMS Sender ID", value=st.session_state["sms_http_sender_id"]
+                )
                 st.divider()
-                st.markdown("**4. Telegram Bot API**")
-                tg_c1, tg_c2 = st.columns(2)
-                with tg_c1:
-                    st.session_state["tg_bot_token"] = st.text_input(
-                        "Telegram Bot Token",
-                        value=st.session_state["tg_bot_token"],
-                        type="password",
-                    )
-                with tg_c2:
-                    st.session_state["tg_chat_ids_raw"] = st.text_input(
-                        "Telegram Chat IDs (comma separated)",
-                        value=st.session_state["tg_chat_ids_raw"],
-                    )
-
+                st.session_state["tg_bot_token"] = st.text_input(
+                    "Telegram Bot Token", value=st.session_state["tg_bot_token"], type="password"
+                )
+                st.session_state["tg_chat_ids_raw"] = st.text_input(
+                    "Telegram Chat IDs (comma separated)", value=st.session_state["tg_chat_ids_raw"]
+                )
+                st.session_state["admin_notify_chat_id"] = st.text_input(
+                    "Your Admin Telegram Chat ID (for 'Needs Your Feed' alerts)", value=st.session_state["admin_notify_chat_id"]
+                )
                 st.divider()
-                st.markdown("**5. Email (SMTP)**")
-                em_c1, em_c2, em_c3 = st.columns([2, 1, 2])
-                with em_c1:
-                    st.session_state["smtp_host"] = st.text_input("SMTP Host", value=st.session_state["smtp_host"])
-                with em_c2:
-                    st.session_state["smtp_port"] = st.number_input(
-                        "SMTP Port", min_value=1, max_value=65535, value=int(st.session_state["smtp_port"])
-                    )
-                with em_c3:
-                    st.session_state["smtp_user"] = st.text_input("SMTP Username", value=st.session_state["smtp_user"])
-                em_c4, em_c5 = st.columns(2)
-                with em_c4:
-                    st.session_state["smtp_pass"] = st.text_input(
-                        "SMTP Password / App Password", value=st.session_state["smtp_pass"], type="password"
-                    )
-                with em_c5:
-                    st.session_state["smtp_from"] = st.text_input("From Email", value=st.session_state["smtp_from"])
-
+                st.session_state["smtp_host"] = st.text_input("SMTP Host", value=st.session_state["smtp_host"])
+                st.session_state["smtp_port"] = st.number_input("SMTP Port", value=int(st.session_state["smtp_port"]), step=1)
+                st.session_state["smtp_user"] = st.text_input("SMTP Username", value=st.session_state["smtp_user"])
+                st.session_state["smtp_pass"] = st.text_input("SMTP Password", value=st.session_state["smtp_pass"], type="password")
+                st.session_state["smtp_from"] = st.text_input("From Email", value=st.session_state["smtp_from"])
+                st.session_state["smtp_use_tls"] = st.checkbox("Use STARTTLS", value=bool(st.session_state["smtp_use_tls"]))
                 st.divider()
-                st.markdown("**6. TikTok Route**")
-                tt_c1, tt_c2 = st.columns(2)
-                with tt_c1:
-                    st.session_state["tiktok_endpoint_url"] = st.text_input(
-                        "TikTok Webhook / Bridge URL (optional)",
-                        value=st.session_state["tiktok_endpoint_url"],
-                    )
-                with tt_c2:
-                    st.session_state["tiktok_access_token"] = st.text_input(
-                        "TikTok Access Token (optional)",
-                        value=st.session_state["tiktok_access_token"],
-                        type="password",
-                    )
+                st.session_state["tiktok_endpoint_url"] = st.text_input(
+                    "TikTok Webhook / API Endpoint (optional)", value=st.session_state["tiktok_endpoint_url"]
+                )
+                st.session_state["tiktok_access_token"] = st.text_input(
+                    "TikTok Access Token (optional)", value=st.session_state["tiktok_access_token"], type="password"
+                )
 
-            custom_pips_msg = st.text_area(
-                "Custom Message Override (optional — leave blank to auto-format Entry, SL, TP1–3, Swings, S/R & Welcome CTA)",
-                value="",
-                height=70,
-                key="pips_alert_custom_msg",
-            )
-
-            if st.button("🚀 Send Signal Now", type="primary", use_container_width=True):
+            total_targets = len(parsed_phones) + len(parsed_emails) + len(parsed_tiktok)
+            if st.button(f"🚀 Send Alert ({total_targets} recipient(s))", use_container_width=True):
                 dispatch_bulk_pips_alert(
                     bridge_url=bridge_url,
                     bridge_secret=bridge_secret,
-                    symbol=alert_sym,
-                    channel=alert_ch,
+                    symbol=alert_symbol,
+                    channel=alert_channel,
                     phones=parsed_phones,
-                    custom_message=custom_pips_msg,
-                    telem_info=telem.get(alert_sym) or {},
-                    timeout=req_timeout,
+                    custom_message=custom_msg,
+                    telem_info=info_for_sym,
+                    timeout=max(req_timeout, 15),
                     webhook_url=st.session_state["alert_webhook_url"],
                     wa_token=st.session_state["alert_wa_token"],
                     wa_phone_id=st.session_state["alert_wa_phone_id"],
                     emails=parsed_emails,
-                    tiktok_targets=parsed_tiktoks,
-                    include_cta=bool(st.session_state.get("include_welcome_cta", True)),
+                    tiktok_targets=parsed_tiktok,
+                    include_cta=st.session_state["include_welcome_cta"],
                     balance_usd=balance_val,
                 )
 
@@ -2247,243 +2076,180 @@ def render_live_dashboard():
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    pending_count = sum(1 for t in st.session_state["chat_threads"] if t.get("status") == "NEEDS_YOUR_FEED")
-    chat_btn_label = f"💬 Communication & Malika Chat ({pending_count} waiting for your feed)"
-    if st.button(chat_btn_label, use_container_width=True):
+    if st.button("💬 Communication & Malika Chat (Reply / Feed)", use_container_width=True):
         st.session_state["show_comm_chat_section"] = not st.session_state["show_comm_chat_section"]
     if st.session_state["show_comm_chat_section"]:
         with st.container(border=True):
-            st.markdown("#### 💬 Malika Communication & Chat Machine")
-            render_sms_pips_and_chat_panel(
-                bridge_secret_val=bridge_secret,
-                symbol_options=list(dict.fromkeys(list(telem.keys()) + ALL_ALERT_SYMBOLS)),
+            st.markdown("#### 💬 Central Chat Inbox & Reply Feeder")
+            st.caption(
+                "Customers reply via WhatsApp, SMS, Telegram, Email, or TikTok. Simple replies get an instant welcome/auto response; "
+                "questions or custom messages send a 'please wait while I check' note, alert you, and wait here for your feed."
             )
-            with st.expander("⚙️ Editable Auto-Reply Keywords & Templates", expanded=False):
-                st.session_state["chat_auto_keywords_raw"] = st.text_area(
-                    "Instant Auto-Reply Keywords (comma-separated — messages matching these get an instant reply without '?' )",
-                    value=st.session_state["chat_auto_keywords_raw"],
-                    height=65,
-                )
-                st.session_state["chat_auto_max_len"] = st.slider(
-                    "Max Message Length for Auto-Reply (longer messages escalate to you)",
-                    min_value=25,
-                    max_value=200,
-                    value=int(st.session_state["chat_auto_max_len"]),
-                )
-                st.session_state["chat_auto_reply_template"] = st.text_area(
-                    "Instant Auto-Reply Template",
-                    value=st.session_state["chat_auto_reply_template"],
-                    height=65,
-                )
-                st.session_state["chat_wait_reply_template"] = st.text_area(
-                    "Human-Escalation Wait Reply Template",
-                    value=st.session_state["chat_wait_reply_template"],
-                    height=65,
-                )
 
-            cfg_c1, cfg_c2 = st.columns(2)
-            with cfg_c1:
+            with st.expander("⚙️ Auto-Reply & Notification Rules"):
                 st.session_state["reply_dispatch_webhook_url"] = st.text_input(
-                    "Outbound Reply Webhook URL (optional — defaults to Make Webhook)",
+                    "Outgoing Reply Webhook URL (defaults to Make webhook if blank)",
                     value=st.session_state["reply_dispatch_webhook_url"],
                 )
-            with cfg_c2:
-                st.session_state["admin_notify_chat_id"] = st.text_input(
-                    "Your Admin Telegram Chat ID (notifies you when a customer needs your feed)",
-                    value=st.session_state["admin_notify_chat_id"],
+                st.session_state["chat_auto_keywords_raw"] = st.text_input(
+                    "Instant Auto-Reply Keywords (comma separated)",
+                    value=st.session_state["chat_auto_keywords_raw"],
+                )
+                st.session_state["chat_auto_max_len"] = st.slider(
+                    "Max Message Length for Instant Auto-Reply", 20, 200, int(st.session_state["chat_auto_max_len"])
+                )
+                st.session_state["chat_auto_reply_template"] = st.text_area(
+                    "Instant Auto-Reply Message", value=st.session_state["chat_auto_reply_template"], height=70
+                )
+                st.session_state["chat_wait_reply_template"] = st.text_area(
+                    "'Please Wait While I Check' Message (when your feed is needed)",
+                    value=st.session_state["chat_wait_reply_template"],
+                    height=70,
                 )
 
-            st.divider()
-            st.markdown("**Log / Simulate Incoming Customer Reply**")
-            in_c1, in_c2, in_c3 = st.columns([2, 1.3, 3.7])
-            with in_c1:
-                in_customer = st.text_input("Customer Contact / Handle", value="+255712000111", key="chat_in_cust")
-            with in_c2:
-                in_channel = st.selectbox(
-                    "Channel", ["WHATSAPP", "SMS", "TELEGRAM", "EMAIL", "TIKTOK"], key="chat_in_ch"
-                )
-            with in_c3:
-                in_msg = st.text_input(
-                    "Customer Message",
-                    placeholder="e.g., 'Interested! Send signals' or 'How much is VIP?'",
-                    key="chat_in_msg",
-                )
-            if st.button("📩 Process Customer Message", use_container_width=True):
-                if in_msg.strip():
-                    item = process_incoming_customer_chat(
-                        in_customer.strip(), in_channel, in_msg.strip(), req_timeout
-                    )
-                    if item["status"] == "NEEDS_YOUR_FEED":
-                        st.warning(
-                            f"Sent polite wait message to {item['customer']} and queued thread for YOUR feed."
+            with st.form("simulate_incoming_chat_form", clear_on_submit=True):
+                st.markdown("**Log / Simulate Incoming Customer Reply**")
+                ic1, ic2 = st.columns([2, 1])
+                with ic1:
+                    inc_customer = st.text_input("Customer Phone / Handle / Email", placeholder="+255712345678 or @trader")
+                with ic2:
+                    inc_channel = st.selectbox("From Channel", ["WHATSAPP", "SMS", "TELEGRAM", "EMAIL", "TIKTOK"])
+                inc_msg = st.text_area("Customer Message", placeholder="e.g. 'interested' OR 'What is the lot size for Boom 500?'", height=70)
+                if st.form_submit_button("📥 Process Incoming Message"):
+                    if inc_customer.strip() and inc_msg.strip():
+                        out_t = process_incoming_customer_chat(
+                            inc_customer.strip(), inc_channel, inc_msg.strip(), max(req_timeout, 10)
                         )
+                        if out_t["status"] == "NEEDS_YOUR_FEED":
+                            st.warning("Sent 'please wait' reply and flagged this thread as NEEDS YOUR FEED below.")
+                        else:
+                            st.success("Sent instant welcome/auto reply.")
                     else:
-                        st.success(f"Auto-replied to {item['customer']}: {item['bot_reply']}")
-                else:
-                    st.warning("Type the customer's message first.")
+                        st.error("Enter both customer contact and message.")
 
             st.divider()
-            st.markdown("**Customer Inbox & Your Human Feed**")
-            for idx, thread in enumerate(st.session_state["chat_threads"]):
-                badge = "🟠 NEEDS YOUR FEED" if thread["status"] == "NEEDS_YOUR_FEED" else "✅ ANSWERED"
-                with st.container(border=True):
-                    st.markdown(
-                        f"**{badge}** · `{thread['customer']}` via **{thread['channel']}** · _{thread['updated_at']}_"
-                    )
-                    st.write(f"**Customer:** {thread['customer_msg']}")
-                    st.caption(f"**Auto/Wait Message Sent:** {thread['bot_reply']}")
+            st.markdown("**Customer Threads**")
+            threads = st.session_state.get("chat_threads") or []
+            if not threads:
+                st.info("No customer messages yet.")
+            else:
+                for idx, th in enumerate(threads):
+                    badge = "🔴 NEEDS YOUR FEED" if th.get("status") == "NEEDS_YOUR_FEED" else "🟢 REPLIED"
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**{badge}** · **{th.get('customer')}** via `{th.get('channel')}` · *`{th.get('updated_at')}`*"
+                        )
+                        st.markdown(f"**Customer:** {th.get('customer_msg')}")
+                        st.markdown(f"**Bot Reply:** {th.get('bot_reply')}")
+                        if th.get("your_feed"):
+                            st.success(f"**Your Fed Reply:** {th.get('your_feed')}")
 
-                    feed_key = f"feed_input_{thread['id']}_{idx}"
-                    typed_feed = st.text_input(
-                        "Feed Your Exact Reply to Send Back to Customer",
-                        value=thread.get("your_feed", ""),
-                        placeholder="Type your exact answer here and click Send Your Feed...",
-                        key=feed_key,
-                    )
-                    if st.button("📤 Send Your Feed to Customer", key=f"send_feed_btn_{thread['id']}_{idx}"):
-                        if typed_feed.strip():
-                            reply_url = (
-                                st.session_state.get("reply_dispatch_webhook_url")
-                                or st.session_state.get("alert_webhook_url")
-                                or ""
-                            ).strip()
-                            sent_ok = True
-                            detail_msg = "Recorded in chat inbox"
-                            if thread["channel"] == "TELEGRAM" and st.session_state.get("tg_bot_token"):
-                                sent_ok, detail_msg = send_telegram_alert(
-                                    st.session_state["tg_bot_token"],
-                                    thread["customer"],
-                                    typed_feed.strip(),
-                                    req_timeout,
-                                )
-                            elif thread["channel"] == "EMAIL" and "@" in thread["customer"]:
-                                sent_ok, detail_msg = send_email_alert(
-                                    st.session_state.get("smtp_host", ""),
-                                    int(st.session_state.get("smtp_port", 587)),
-                                    st.session_state.get("smtp_user", ""),
-                                    st.session_state.get("smtp_pass", ""),
-                                    st.session_state.get("smtp_from", ""),
-                                    bool(st.session_state.get("smtp_use_tls", True)),
-                                    thread["customer"],
-                                    "Malika Action Price Edge Reply",
-                                    typed_feed.strip(),
-                                    req_timeout,
-                                )
-                            elif reply_url:
-                                sent_ok, detail_msg = send_make_webhook_alert(
-                                    reply_url,
-                                    f"{thread['channel']}_HUMAN_FEED",
-                                    thread["customer"],
-                                    "MALIKA_CHAT",
-                                    typed_feed.strip(),
-                                    req_timeout,
-                                )
-
-                            st.session_state["chat_threads"][idx]["your_feed"] = typed_feed.strip()
-                            st.session_state["chat_threads"][idx]["bot_reply"] = typed_feed.strip()
-                            st.session_state["chat_threads"][idx]["status"] = "ANSWERED_BY_YOU"
-                            st.session_state["chat_threads"][idx]["updated_at"] = datetime.now().strftime("%H:%M:%S")
-                            if sent_ok:
-                                st.success(f"Your reply was sent ({detail_msg}).")
+                        feed_val = st.text_input(
+                            "Your Reply / Feed to Send Now",
+                            value=th.get("your_feed", ""),
+                            key=f"feed_input_{th.get('id', idx)}",
+                            placeholder="Type your exact answer to send to this customer...",
+                        )
+                        if st.button("📤 Send My Fed Reply", key=f"send_feed_btn_{th.get('id', idx)}"):
+                            if feed_val.strip():
+                                r_url = (
+                                    st.session_state.get("reply_dispatch_webhook_url")
+                                    or st.session_state.get("alert_webhook_url")
+                                    or ""
+                                ).strip()
+                                sent_ok = False
+                                sent_info = "Saved locally"
+                                if r_url:
+                                    sent_ok, sent_info = send_make_webhook_alert(
+                                        r_url,
+                                        f"{th.get('channel')}_HUMAN_FEED",
+                                        th.get("customer", ""),
+                                        "MALIKA_CHAT_FEED",
+                                        feed_val.strip(),
+                                        max(req_timeout, 10),
+                                    )
+                                elif th.get("channel") == "TELEGRAM" and st.session_state.get("tg_bot_token"):
+                                    sent_ok, sent_info = send_telegram_alert(
+                                        st.session_state["tg_bot_token"],
+                                        th.get("customer", ""),
+                                        feed_val.strip(),
+                                        max(req_timeout, 10),
+                                    )
+                                th["your_feed"] = feed_val.strip()
+                                th["status"] = "REPLIED_BY_YOU"
+                                th["updated_at"] = datetime.now().strftime("%H:%M:%S")
+                                if sent_ok:
+                                    st.success(f"Fed reply sent ({sent_info}).")
+                                else:
+                                    st.info(f"Reply saved ({sent_info}).")
                             else:
-                                st.warning(f"Saved reply, gateway notice: {detail_msg}")
-                        else:
-                            st.warning("Enter your reply text before sending.")
+                                st.warning("Type a reply before sending.")
+
+            render_sms_pips_and_chat_panel(bridge_secret, symbol_options=list(dict.fromkeys(list(telem.keys()) + ALL_ALERT_SYMBOLS)))
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    if st.button(f"📌 Open Positions ({len(open_trades)})", use_container_width=True):
+    if st.button("📂 Open Positions", use_container_width=True):
         st.session_state["show_positions_section"] = not st.session_state["show_positions_section"]
     if st.session_state["show_positions_section"]:
         with st.container(border=True):
+            st.markdown("#### 📂 Open MT5 Positions")
             if open_trades:
                 st.dataframe(pd.DataFrame(open_trades), use_container_width=True, hide_index=True)
-                tkt_options = [int(t["Ticket"]) for t in open_trades if "Ticket" in t]
-                if tkt_options:
-                    cl_c1, cl_c2 = st.columns([2, 1])
-                    with cl_c1:
-                        sel_tkt = st.selectbox(
-                            "Select Ticket to Close",
-                            options=tkt_options,
-                            format_func=lambda tk: next(
-                                (
-                                    f"#{tk} — {r.get('Symbol')} {r.get('Type')} ({r.get('P/L ($)', 0):+.2f}$)"
-                                    for r in open_trades
-                                    if int(r.get("Ticket", -1)) == tk
-                                ),
-                                str(tk),
-                            ),
-                        )
-                    with cl_c2:
-                        if st.button("Close Selected Ticket", use_container_width=True):
+                tickets = [
+                    int(t["Ticket"])
+                    for t in open_trades
+                    if isinstance(t, dict) and t.get("Ticket") is not None
+                ]
+                if tickets:
+                    c_cl1, c_cl2 = st.columns([2, 1])
+                    with c_cl1:
+                        sel_ticket = st.selectbox("Select Position Ticket to Close", options=tickets)
+                    with c_cl2:
+                        st.markdown("<br>", unsafe_allow_html=True)
+                        if st.button("❌ Close Selected", use_container_width=True):
                             try:
                                 r = requests.post(
                                     f"{bridge_url.rstrip('/')}/close",
-                                    json={"secret": bridge_secret, "ticket": int(sel_tkt)},
+                                    json={"secret": bridge_secret, "ticket": int(sel_ticket)},
                                     timeout=req_timeout,
                                 )
-                                res_c = r.json()
-                                if res_c.get("status") == "success":
-                                    st.success(res_c.get("message", "Closed"))
-                                else:
-                                    st.error(res_c.get("message", "Close failed"))
+                                st.info(r.json().get("message", "Close submitted"))
                             except Exception as exc:
-                                st.error(f"Close error: {exc}")
+                                st.error(f"Close failed: {exc}")
             else:
-                st.caption("No open positions.")
+                st.caption("No open trades right now.")
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    if st.button("📜 Execution Logs & Closed Trade Ledger", use_container_width=True):
+    if st.button("📜 Activity Logs & Closed Trade Ledger", use_container_width=True):
         st.session_state["show_logs_ledger_section"] = not st.session_state["show_logs_ledger_section"]
     if st.session_state["show_logs_ledger_section"]:
         with st.container(border=True):
-            l1, l2 = st.columns([1.3, 1.7])
-            with l1:
-                st.markdown("**Execution Logs**")
-                logs = payload.get("signal_logs") or []
-                if logs:
-                    for line in logs[:20]:
-                        st.text(line)
-                else:
-                    st.caption("Waiting for live action price events...")
-            with l2:
-                hdr_c1, hdr_c2 = st.columns([2, 1.5])
-                with hdr_c1:
-                    st.markdown("**Closed Trade Ledger**")
-                with hdr_c2:
-                    st.session_state["today_ledger_only"] = st.toggle(
-                        "Today's Trades Only",
-                        value=bool(st.session_state.get("today_ledger_only", False)),
-                    )
+            st.markdown("#### 📜 Activity & Execution Logs")
+            logs = payload.get("signal_logs") or []
+            if logs:
+                st.code("\n".join(logs[:30]), language="text")
+            else:
+                st.caption("No recent log entries.")
 
-                ledger = payload.get("trade_ledger") or []
-                today_iso = datetime.now().strftime("%Y-%m-%d")
+            st.divider()
+            st.markdown("#### 📒 Closed Trade Ledger")
+            ledger_rows = payload.get("trade_ledger") or []
+            st.session_state["today_ledger_only"] = st.checkbox(
+                "Show Today Only", value=bool(st.session_state["today_ledger_only"])
+            )
+            if ledger_rows:
+                df_led = pd.DataFrame(ledger_rows)
                 if st.session_state["today_ledger_only"]:
-                    filtered_ledger = [r for r in ledger if extract_row_date_str(r) == today_iso]
+                    today_str = datetime.now().strftime("%Y-%m-%d")
+                    df_led = df_led[df_led.apply(lambda r: extract_row_date_str(r.to_dict()) == today_str, axis=1)]
+                if not df_led.empty:
+                    st.dataframe(df_led, use_container_width=True, hide_index=True)
                 else:
-                    filtered_ledger = ledger
-
-                if filtered_ledger:
-                    df_l = pd.DataFrame(filtered_ledger)
-                    if "Profit_USD" in df_l.columns:
-                        pnl_series = pd.to_numeric(df_l["Profit_USD"], errors="coerce").fillna(0.0)
-                        total_pnl = float(pnl_series.sum())
-                        wins_cnt = int((pnl_series > 0).sum())
-                        losses_cnt = int((pnl_series < 0).sum())
-                        m_a, m_b, m_c = st.columns(3)
-                        with m_a:
-                            st.metric("Shown Trades", len(df_l))
-                        with m_b:
-                            st.metric("Net P/L ($)", f"{total_pnl:+.2f}")
-                        with m_c:
-                            st.metric("Wins / Losses", f"{wins_cnt}W / {losses_cnt}L")
-                    st.dataframe(df_l.iloc[::-1], use_container_width=True, hide_index=True)
-                else:
-                    if st.session_state["today_ledger_only"]:
-                        st.caption(f"No closed trades recorded yet for today ({today_iso}).")
-                    else:
-                        st.caption("No closed trades recorded yet.")
+                    st.caption("No closed trades recorded for today.")
+            else:
+                st.caption("No closed trades recorded yet.")
     st.markdown("</div>", unsafe_allow_html=True)
 
 
