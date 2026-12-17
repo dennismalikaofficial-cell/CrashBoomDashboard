@@ -110,6 +110,14 @@ BRIDGE_SECRET_DEFAULT = "dennis_secret_998877"
 SMS_SERVICE_URL = os.environ.get("SMS_SERVICE_URL", "http://127.0.0.1:8001").rstrip("/")
 DEFAULT_MAKE_WEBHOOK_URL = "https://hook.eu1.make.com/btqfgq3ftenrz9tcom95s4mul9papv0y"
 
+BROKER_OPTIONS = ["DERIV", "EXNESS", "HEADWAY", "CUSTOM"]
+BROKER_DEFAULT_SERVERS = {
+    "DERIV": {"DEMO": "Deriv-Demo", "LIVE": "Deriv-Server"},
+    "EXNESS": {"DEMO": "Exness-MT5Trial", "LIVE": "Exness-MT5Real"},
+    "HEADWAY": {"DEMO": "Headway-Demo", "LIVE": "Headway-Live"},
+    "CUSTOM": {"DEMO": "", "LIVE": ""},
+}
+
 ALL_BOOM_CRASH = [
     "Boom 1000 Index",
     "Boom 900 Index",
@@ -127,9 +135,20 @@ ALL_BOOM_CRASH = [
     "Crash 50 Index",
 ]
 
-MAJOR_FOREX_PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "GOLD"]
+MAJOR_FOREX_PAIRS = [
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY",
+    "USDCHF",
+    "AUDUSD",
+    "USDCAD",
+    "NZDUSD",
+    "EURJPY",
+    "GBPJPY",
+    "GOLD",
+]
 ALL_ALERT_SYMBOLS = ALL_BOOM_CRASH + MAJOR_FOREX_PAIRS
-CURRENCIES = ["USD", "EUR", "GBP", "JPY", "CHF", "XAU", "GOLD"]
+CURRENCIES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD", "XAU", "GOLD"]
 ALERT_CHANNELS = ["ALL_IN_ONE", "WHATSAPP_ONLY", "SMS_ONLY", "TELEGRAM", "EMAIL", "TIKTOK"]
 
 FALLBACK_WEEKLY_SCHEDULE = {
@@ -141,6 +160,12 @@ FALLBACK_WEEKLY_SCHEDULE = {
     "Saturday": ["Boom 900 Index", "Crash 900 Index", "USDJPY", "USDCHF", "GOLD"],
     "Sunday": ["Boom 600 Index", "Crash 600 Index", "EURUSD", "GBPUSD", "GOLD"],
 }
+
+
+def default_server_for(broker: str, acc_type: str) -> str:
+    b = str(broker or "DERIV").upper()
+    a = "LIVE" if str(acc_type or "DEMO").upper() in ("LIVE", "REAL") else "DEMO"
+    return BROKER_DEFAULT_SERVERS.get(b, BROKER_DEFAULT_SERVERS["DERIV"]).get(a, "")
 
 
 def is_boom_crash_symbol(symbol: str, info: dict | None = None) -> bool:
@@ -279,6 +304,9 @@ for k, v in {
     "sms_live_verified": False,
     "auto_order_max_products": 2,
     "use_recommended_lot_for_auto": True,
+    "login_broker": "DERIV",
+    "login_server_input": "Deriv-Demo",
+    "login_terminal_path": "",
     "alert_phones_raw": "+255713633111",
     "alert_emails_raw": "",
     "alert_tiktok_targets_raw": "",
@@ -477,14 +505,19 @@ def normalize_state_payload(raw: dict) -> dict:
         return {"status": "disconnected"}
     if "status" not in raw:
         raw["status"] = "connected" if raw.get("mt5_connected") else "disconnected"
+    telem_keys = list((raw.get("symbol_telemetry") or {}).keys())
     if "active_symbols" not in raw:
         raw["active_symbols"] = (
             raw.get("picked_symbols")
             or raw.get("symbols")
-            or ["Boom 1000 Index", "Crash 1000 Index"]
+            or [k for k in telem_keys if is_boom_crash_symbol(k)]
         )
     if "active_fx_symbols" not in raw:
-        raw["active_fx_symbols"] = raw.get("picked_fx_symbols") or ["EURUSD", "GBPUSD", "GOLD"]
+        raw["active_fx_symbols"] = (
+            raw.get("picked_fx_symbols")
+            or [k for k in telem_keys if not is_boom_crash_symbol(k)]
+            or ["EURUSD", "GBPUSD", "GOLD"]
+        )
     return raw
 
 
@@ -1363,7 +1396,7 @@ def render_sms_pips_and_chat_panel(bridge_secret_val: str, symbol_options: list[
     )
 
     syms = symbol_options or ["GOLD", "EURUSD", "GBPUSD", "Boom 1000 Index", "Crash 1000 Index"]
-    selected_sym = "GOLD"
+    selected_sym = syms[0]
     custom_txt = ""
 
     if msg_mode == "PIPS":
@@ -1422,9 +1455,32 @@ with st.sidebar:
         req_timeout = st.slider("Timeout (sec)", min_value=5, max_value=45, value=5)
         st.divider()
         acc_type = st.radio("Environment", ["DEMO", "LIVE"], horizontal=True)
+        prev_broker = st.session_state.get("login_broker", "DERIV")
+        prev_acc = st.session_state.get("login_last_acc_type", acc_type)
+        selected_broker = st.selectbox(
+            "Broker (Deriv / Exness / Headway)",
+            options=BROKER_OPTIONS,
+            index=BROKER_OPTIONS.index(prev_broker) if prev_broker in BROKER_OPTIONS else 0,
+        )
+        if selected_broker != prev_broker or acc_type != prev_acc:
+            st.session_state["login_broker"] = selected_broker
+            st.session_state["login_last_acc_type"] = acc_type
+            st.session_state["login_server_input"] = default_server_for(selected_broker, acc_type)
+
         login_id = st.number_input("Account ID", value=41028777, step=1)
         password = st.text_input("Password", type="password")
-        server = st.text_input("Server", value="Deriv-Demo" if acc_type == "DEMO" else "Deriv-Server")
+        server = st.text_input(
+            "Server",
+            value=st.session_state.get("login_server_input", default_server_for(selected_broker, acc_type)),
+        )
+        st.session_state["login_server_input"] = server
+        terminal_path = st.text_input(
+            "MT5 Terminal Path (.exe, optional)",
+            value=st.session_state.get("login_terminal_path", ""),
+            placeholder="e.g. C:\\Program Files\\MetaTrader 5 EXNESS\\terminal64.exe",
+        )
+        st.session_state["login_terminal_path"] = terminal_path
+
         if st.button("Connect / Login MT5", use_container_width=True):
             try:
                 r = requests.post(
@@ -1434,10 +1490,12 @@ with st.sidebar:
                         "login": int(login_id),
                         "password": password,
                         "account_type": acc_type,
+                        "broker": selected_broker,
                         "server": server,
+                        "terminal_path": terminal_path.strip(),
                         "save_login": True,
                     },
-                    timeout=req_timeout,
+                    timeout=max(req_timeout, 12),
                 )
                 data = r.json()
                 if data.get("status") == "success":
@@ -1673,10 +1731,15 @@ with st.sidebar:
                 st.error(f"Sync failed: {exc}")
 
     with st.popover("🎯 Manual Order / Close All", use_container_width=True):
-        manual_choices = ALL_ALERT_SYMBOLS
-        order_sym = st.selectbox("Pair (Boom/Crash M1 or Major FX / GOLD H1)", options=manual_choices, index=0)
-        cur_bal_m = float((st.session_state.get("last_payload") or {}).get("balance") or 0.0)
-        rec_lot_m, rec_tier_m = recommend_lot_size(cur_bal_m, order_sym)
+        cur_payload_m = st.session_state.get("last_payload") or {}
+        cur_telem_m = cur_payload_m.get("symbol_telemetry") or {}
+        broker_syms_m = cur_payload_m.get("available_broker_symbols") or []
+        manual_choices = list(
+            dict.fromkeys(list(cur_telem_m.keys()) + ALL_ALERT_SYMBOLS + list(broker_syms_m[:60]))
+        )
+        order_sym = st.selectbox("Pair / Symbol", options=manual_choices, index=0)
+        cur_bal_m = float(cur_payload_m.get("balance") or 0.0)
+        rec_lot_m, rec_tier_m = recommend_lot_size(cur_bal_m, order_sym, cur_telem_m.get(order_sym))
         st.caption(f"Recommended Lot for {order_sym}: **{rec_lot_m}** ({rec_tier_m})")
         default_side_idx = 0 if "BOOM" in order_sym.upper() else (1 if "CRASH" in order_sym.upper() else 0)
         order_side = st.radio("Side", ["BUY", "SELL"], index=default_side_idx, horizontal=True)
@@ -1685,7 +1748,7 @@ with st.sidebar:
             if cur_bal_m > 0
             else (
                 float(st.session_state["cfg_fx_lot"])
-                if order_sym in MAJOR_FOREX_PAIRS
+                if not is_boom_crash_symbol(order_sym)
                 else float(st.session_state["cfg_lot"])
             )
         )
@@ -1747,7 +1810,14 @@ def render_live_dashboard():
 
     maybe_send_automatic_signal_sms(telem, bridge_url, bridge_secret, req_timeout, balance_usd=balance_val)
 
+    active_broker_lbl = payload.get("active_broker") or st.session_state.get("login_broker", "DERIV")
+    active_server_lbl = payload.get("active_server") or ""
     st.markdown("## ⚡ Live Market Telemetry & Action Signals")
+    st.caption(
+        f"Active Broker: **{active_broker_lbl}**"
+        + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
+        + f" · Scanned Pairs: **{len(telem)}**"
+    )
 
     f_col1, f_col2, f_col3 = st.columns([2, 1.5, 2.5])
     with f_col1:
@@ -1844,10 +1914,15 @@ def render_live_dashboard():
             st.session_state["show_pips_section"] = not st.session_state["show_pips_section"]
         if st.session_state["show_pips_section"]:
             with st.container(border=True):
+                pips_idx = (
+                    telem_keys.index(st.session_state["selected_pips_symbol"])
+                    if st.session_state.get("selected_pips_symbol") in telem_keys
+                    else 0
+                )
                 sel_pips_sym = st.selectbox(
                     "Instrument for Pips Breakdown",
                     options=telem_keys,
-                    index=telem_keys.index(st.session_state["selected_pips_symbol"]),
+                    index=pips_idx,
                     key="pips_breakdown_selector",
                 )
                 st.session_state["selected_pips_symbol"] = sel_pips_sym
@@ -1861,10 +1936,15 @@ def render_live_dashboard():
             with st.container(border=True):
                 sr_sel_c1, sr_sel_c2 = st.columns([2, 2])
                 with sr_sel_c1:
+                    sr_idx = (
+                        telem_keys.index(st.session_state["selected_sr_symbol"])
+                        if st.session_state.get("selected_sr_symbol") in telem_keys
+                        else 0
+                    )
                     sel_sr_sym = st.selectbox(
                         "Instrument for S/R Lines",
                         options=telem_keys,
-                        index=telem_keys.index(st.session_state["selected_sr_symbol"]),
+                        index=sr_idx,
                         key="sr_lines_symbol_selector",
                     )
                     st.session_state["selected_sr_symbol"] = sel_sr_sym
