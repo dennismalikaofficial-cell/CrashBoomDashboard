@@ -1641,11 +1641,11 @@ with st.sidebar:
                 key=f"news_ev_en_{idx}_{ev.get('id', idx)}",
             )
             updated_events.append({**ev, "enabled": en})
-        st.session_state["cfg_news_events"] = updated_events
 
         c_ev1, c_ev2 = st.columns(2)
         with c_ev1:
             if st.button("Apply News Guard", use_container_width=True):
+                st.session_state["cfg_news_events"] = updated_events
                 try:
                     push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
                     st.success("News guard updated")
@@ -1860,11 +1860,12 @@ def render_live_dashboard():
 
     active_broker_lbl = payload.get("active_broker") or st.session_state.get("login_broker", "DERIV")
     active_server_lbl = payload.get("active_server") or ""
+    last_sync_lbl = st.session_state.get("last_sync_time") or "pending"
     st.markdown("## ⚡ Live Market Telemetry & Action Signals")
     st.caption(
         f"Active Broker: **{active_broker_lbl}**"
         + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
-        + f" · Scanned Pairs: **{len(telem)}**"
+        + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}`"
     )
 
     f_col1, f_col2, f_col3 = st.columns([2, 1.5, 2.5])
@@ -1912,9 +1913,23 @@ def render_live_dashboard():
                 continue
 
             action_val = str(info.get("action") or "WAIT").upper()
+            gate_reason = str(info.get("gate_reason") or "").strip().upper()
             eligible_exec = bool(info.get("execution_eligible", False)) and action_val in ("BUY", "SELL")
-            gate_badge = "EXEC READY" if eligible_exec else action_val
-            if actionable_only and not (eligible_exec or action_val.startswith("HOLD ")):
+
+            if eligible_exec:
+                gate_badge = "EXEC READY"
+            elif action_val.startswith("HOLD "):
+                gate_badge = f"HOLD ({gate_reason})" if gate_reason else "HOLD"
+            elif gate_reason:
+                gate_badge = gate_reason
+            else:
+                gate_badge = action_val
+
+            if actionable_only and not (
+                eligible_exec
+                or action_val in ACTIONABLE_OR_HOLD
+                or action_val.startswith("HOLD ")
+            ):
                 continue
 
             candle_val = info.get("candle_pattern", "-")
@@ -1922,7 +1937,10 @@ def render_live_dashboard():
             align_val = info.get("htf_align_status", "-")
             stars_num, stars_lbl = format_star_rating(info)
             if search_q:
-                haystack = f"{sym} {action_val} {gate_badge} {stars_lbl} {candle_val} {bos_val} {align_val}".lower()
+                haystack = (
+                    f"{sym} {action_val} {gate_badge} {gate_reason} "
+                    f"{stars_lbl} {candle_val} {bos_val} {align_val}"
+                ).lower()
                 if search_q not in haystack:
                     continue
 
@@ -1937,6 +1955,7 @@ def render_live_dashboard():
                     "TF": info.get("entry_tf", "M1" if is_bc else "H1"),
                     "Action": action_val,
                     "Gate": gate_badge,
+                    "Gate Reason": gate_reason or "-",
                     "Score": int(info.get("spike_score", 0)),
                     "Candle & Shape": candle_val,
                     "Swing High": info.get("swing_high", "-"),
