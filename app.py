@@ -299,6 +299,24 @@ def format_sr_table_cells(info: dict) -> tuple[str, str]:
     return strength_badge, f"{' · '.join(s_parts)} | {' · '.join(r_parts)}"
 
 
+def compact_gate_badge(gate_reason: str, action_val: str, eligible_exec: bool) -> str:
+    if eligible_exec:
+        return "EXEC READY"
+    if action_val.startswith("HOLD "):
+        return "HOLD"
+    gr = (gate_reason or "").strip().upper()
+    if not gr:
+        return action_val
+    head = gr.split("|")[0].strip()
+    if head.startswith("TOO CLOSE"):
+        return "TOO CLOSE"
+    if head.startswith("WAIT_H1"):
+        return "WAIT_H1"
+    if head.startswith("NEWS"):
+        return "NEWS LOCK"
+    return head[:16]
+
+
 def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
     raw_action = str(info.get("action") or "WAIT").strip().upper()
     gate_reason = str(info.get("gate_reason") or "").strip().upper()
@@ -331,15 +349,7 @@ def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
         bool(info.get("execution_eligible", False)) or gate_reason == "EXEC_READY"
     ) and action_val in ("BUY", "SELL")
 
-    if eligible_exec:
-        gate_badge = "EXEC READY"
-    elif action_val.startswith("HOLD "):
-        gate_badge = "HOLD"
-    elif gate_reason:
-        gate_badge = gate_reason.split("|")[0].strip()
-    else:
-        gate_badge = action_val
-
+    gate_badge = compact_gate_badge(gate_reason, action_val, eligible_exec)
     return action_val, gate_badge, eligible_exec
 
 
@@ -488,6 +498,7 @@ for k, v in {
     "today_ledger_only": False,
     "telem_filter": "All Markets",
     "telem_actionable_only": False,
+    "telem_full_cols": False,
     "telem_search": "",
 }.items():
     if k not in st.session_state:
@@ -1980,7 +1991,7 @@ def render_live_dashboard():
             st.markdown("### 🎛️ Control Center (Drawer)")
             render_control_center("top")
 
-    f_col1, f_col2, f_col3 = st.columns([2, 1.5, 2.5])
+    f_col1, f_col2, f_col3, f_col4 = st.columns([2.2, 1.3, 1.3, 2.2])
     with f_col1:
         st.session_state["telem_filter"] = st.radio(
             "Market Scope",
@@ -1998,6 +2009,12 @@ def render_live_dashboard():
             key="telem_act_toggle",
         )
     with f_col3:
+        st.session_state["telem_full_cols"] = st.toggle(
+            "📊 Full S/R & HTF",
+            value=bool(st.session_state.get("telem_full_cols", False)),
+            key="telem_full_cols_toggle",
+        )
+    with f_col4:
         st.session_state["telem_search"] = st.text_input(
             "Search Telemetry",
             value=st.session_state.get("telem_search", ""),
@@ -2014,6 +2031,7 @@ def render_live_dashboard():
         active_set = set(clean_bc_list(live_active_syms)) | set(live_active_fx)
         search_q = (st.session_state.get("telem_search") or "").strip().lower()
         actionable_only = bool(st.session_state.get("telem_actionable_only", False))
+        show_full_cols = bool(st.session_state.get("telem_full_cols", False))
 
         for sym, info in telem.items():
             if not isinstance(info, dict):
@@ -2048,30 +2066,34 @@ def render_live_dashboard():
 
             sr_badge, sr_line = format_sr_table_cells(info)
             rec_lot_val, _ = recommend_lot_size(balance_val, sym, info)
-            rows.append(
-                {
-                    "_stars": stars_num,
-                    "Priority": "⭐" if sym in active_set else "",
-                    "Rating": stars_lbl,
-                    "Symbol": sym,
-                    "TF": info.get("entry_tf", "M1" if is_bc else "H1"),
-                    "Action": action_val,
-                    "Gate": gate_badge,
-                    "Score": int(info.get("spike_score", 0)),
-                    "Candle": candle_val,
-                    "BOS": bos_val,
-                    "Rec Lot": rec_lot_val,
-                    "Entry": info.get("action_price", info.get("rec_entry", "-")),
-                    "SL": f"{info.get('rec_sl_price', '-')} (-{info.get('sl_pips', 0)}p)",
-                    "TP 1": f"{info.get('rec_tp1_price', '-')} (+{info.get('tp1_pips', 0)}p)",
-                    "TP 2": f"{info.get('rec_tp2_price', '-')} (+{info.get('tp2_pips', 0)}p)",
-                    "Alignment": align_val,
-                    "S/R Strength": sr_badge,
-                    "S/R Levels": sr_line,
-                    "Confidence": info.get("confidence", "-"),
-                    "Gate Reason": gate_reason or "-",
-                }
-            )
+            row = {
+                "_stars": stars_num,
+                "Priority": "⭐" if sym in active_set else "",
+                "Symbol": sym,
+                "Action": action_val,
+                "Gate": gate_badge,
+                "Rating": stars_lbl,
+                "TF": info.get("entry_tf", "M1" if is_bc else "H1"),
+                "Score": int(info.get("spike_score", 0)),
+                "Rec Lot": rec_lot_val,
+                "Entry": str(info.get("action_price", info.get("rec_entry", "-"))),
+                "SL": f"{info.get('rec_sl_price', '-')} (-{info.get('sl_pips', 0)}p)",
+                "TP 1": f"{info.get('rec_tp1_price', '-')} (+{info.get('tp1_pips', 0)}p)",
+                "Gate Reason": gate_reason or "-",
+            }
+            if show_full_cols:
+                row.update(
+                    {
+                        "TP 2": f"{info.get('rec_tp2_price', '-')} (+{info.get('tp2_pips', 0)}p)",
+                        "Candle": candle_val,
+                        "BOS": bos_val,
+                        "Alignment": align_val,
+                        "S/R Strength": sr_badge,
+                        "S/R Levels": sr_line,
+                        "Confidence": info.get("confidence", "-"),
+                    }
+                )
+            rows.append(row)
 
         if rows:
             df_telem = pd.DataFrame(rows)
@@ -2091,7 +2113,38 @@ def render_live_dashboard():
                 )
                 .drop(columns=["_stars", "_act_rank"])
             )
-            st.dataframe(df_telem, use_container_width=True, hide_index=True)
+            col_cfg = {
+                "Priority": st.column_config.TextColumn("⭐", width="small"),
+                "Symbol": st.column_config.TextColumn("Symbol", width="medium"),
+                "Action": st.column_config.TextColumn("Action", width="small"),
+                "Gate": st.column_config.TextColumn("Gate", width="medium"),
+                "Rating": st.column_config.TextColumn("Rating", width="small"),
+                "TF": st.column_config.TextColumn("TF", width="small"),
+                "Score": st.column_config.NumberColumn("Score", width="small"),
+                "Rec Lot": st.column_config.NumberColumn("Rec Lot", format="%.2f", width="small"),
+                "Entry": st.column_config.TextColumn("Entry", width="medium"),
+                "SL": st.column_config.TextColumn("SL", width="medium"),
+                "TP 1": st.column_config.TextColumn("TP 1", width="medium"),
+                "Gate Reason": st.column_config.TextColumn("Gate Reason", width="large"),
+            }
+            if show_full_cols:
+                col_cfg.update(
+                    {
+                        "TP 2": st.column_config.TextColumn("TP 2", width="medium"),
+                        "Candle": st.column_config.TextColumn("Candle", width="medium"),
+                        "BOS": st.column_config.TextColumn("BOS", width="small"),
+                        "Alignment": st.column_config.TextColumn("Alignment", width="medium"),
+                        "S/R Strength": st.column_config.TextColumn("S/R Strength", width="medium"),
+                        "S/R Levels": st.column_config.TextColumn("S/R Levels", width="large"),
+                        "Confidence": st.column_config.TextColumn("Confidence", width="medium"),
+                    }
+                )
+            st.dataframe(
+                df_telem,
+                use_container_width=True,
+                hide_index=True,
+                column_config=col_cfg,
+            )
         else:
             st.info("No instruments match the active filter.")
 
