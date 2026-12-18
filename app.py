@@ -150,6 +150,7 @@ MAJOR_FOREX_PAIRS = [
 ALL_ALERT_SYMBOLS = ALL_BOOM_CRASH + MAJOR_FOREX_PAIRS
 CURRENCIES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD", "XAU", "GOLD"]
 ALERT_CHANNELS = ["ALL_IN_ONE", "WHATSAPP_ONLY", "SMS_ONLY", "TELEGRAM", "EMAIL", "TIKTOK"]
+ACTIONABLE_OR_HOLD = {"BUY", "SELL", "HOLD BUY", "HOLD SELL"}
 
 FALLBACK_WEEKLY_SCHEDULE = {
     "Monday": ["Boom 1000 Index", "Crash 1000 Index", "EURUSD", "GBPUSD", "GOLD"],
@@ -404,11 +405,15 @@ for k, v in {
     "cfg_min_fx_score": 65,
     "cfg_cooldown_bars": 5,
     "cfg_h1_sl_tp_on": True,
-    "cfg_h1_sl_mult": 1.2,
+    "cfg_h1_sl_mult": 1.4,
     "cfg_h1_tp_rr": 2.0,
+    "cfg_tp_order_target": "TP2",
     "cfg_trail_sl_on": True,
     "cfg_trail_start_usd": 0.50,
     "cfg_trail_step_usd": 0.25,
+    "cfg_auto_exit_on_flip": True,
+    "cfg_exit_confirm_bars": 2,
+    "cfg_exit_cut_loss_on_flip": False,
     "cfg_lot": 0.20,
     "cfg_fx_lot": 0.05,
     "cfg_symbols": ["Boom 1000 Index", "Crash 1000 Index"],
@@ -541,6 +546,8 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         "m1_pullback_filter": "cfg_m1_pullback_filter",
         "h1_sl_tp_enabled": "cfg_h1_sl_tp_on",
         "trailing_sl_enabled": "cfg_trail_sl_on",
+        "auto_exit_on_flip": "cfg_auto_exit_on_flip",
+        "exit_cut_loss_on_flip": "cfg_exit_cut_loss_on_flip",
     }
     for p_key, s_key in bool_map.items():
         if p_key in payload:
@@ -559,6 +566,10 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         st.session_state["cfg_pick_count"] = max(1, min(int(payload["auto_pick_count"]), 5))
     if payload.get("htf_primary") in ("H1", "H4", "D1"):
         st.session_state["cfg_htf_primary"] = payload["htf_primary"]
+    if str(payload.get("tp_order_target") or "").upper() in ("TP1", "TP2", "TP3"):
+        st.session_state["cfg_tp_order_target"] = str(payload["tp_order_target"]).upper()
+    if "exit_confirm_bars" in payload:
+        st.session_state["cfg_exit_confirm_bars"] = max(1, min(6, int(payload["exit_confirm_bars"])))
     if "min_spike_score" in payload:
         st.session_state["cfg_min_spike_score"] = max(45, min(int(payload["min_spike_score"]), 95))
     if "min_fx_score" in payload:
@@ -660,11 +671,15 @@ def push_mode_settings(
         "h1_sl_tp_enabled": bool(st.session_state["cfg_h1_sl_tp_on"]),
         "h1_sl_atr_mult": float(st.session_state["cfg_h1_sl_mult"]),
         "h1_tp_rr": float(st.session_state["cfg_h1_tp_rr"]),
+        "tp_order_target": str(st.session_state.get("cfg_tp_order_target", "TP2")).upper(),
         "use_recommended_sl_tp": True,
         "use_recommended_lot": use_rec_lot,
         "trailing_sl_enabled": bool(st.session_state["cfg_trail_sl_on"]),
         "trail_start_dollars": float(st.session_state["cfg_trail_start_usd"]),
         "trail_step_dollars": float(st.session_state["cfg_trail_step_usd"]),
+        "auto_exit_on_flip": bool(st.session_state.get("cfg_auto_exit_on_flip", True)),
+        "exit_confirm_bars": int(st.session_state.get("cfg_exit_confirm_bars", 2)),
+        "exit_cut_loss_on_flip": bool(st.session_state.get("cfg_exit_cut_loss_on_flip", False)),
         "max_concurrent_symbols": max_aligned,
         "symbols": clean_bc_list(active_symbols),
         "timeframe": "M1",
@@ -1720,8 +1735,26 @@ with st.sidebar:
         st.session_state["cfg_h1_tp_rr"] = st.number_input(
             "TP Risk:Reward Ratio", min_value=1.0, max_value=6.0, value=float(st.session_state["cfg_h1_tp_rr"]), step=0.25
         )
+        tp_opts = ["TP1", "TP2", "TP3"]
+        cur_tp_target = str(st.session_state.get("cfg_tp_order_target", "TP2")).upper()
+        st.session_state["cfg_tp_order_target"] = st.selectbox(
+            "MT5 Order TP Target",
+            options=tp_opts,
+            index=tp_opts.index(cur_tp_target) if cur_tp_target in tp_opts else 1,
+        )
         st.session_state["cfg_trail_sl_on"] = st.toggle(
             "Trailing Profit Lock SL", value=bool(st.session_state["cfg_trail_sl_on"])
+        )
+        st.divider()
+        st.session_state["cfg_auto_exit_on_flip"] = st.toggle(
+            "Auto-Exit on Confirmed Reversal", value=bool(st.session_state.get("cfg_auto_exit_on_flip", True))
+        )
+        st.session_state["cfg_exit_confirm_bars"] = st.slider(
+            "Reversal Confirm Bars", 1, 6, int(st.session_state.get("cfg_exit_confirm_bars", 2))
+        )
+        st.session_state["cfg_exit_cut_loss_on_flip"] = st.checkbox(
+            "Also Cut Losing Trades on Confirmed Flip",
+            value=bool(st.session_state.get("cfg_exit_cut_loss_on_flip", False)),
         )
         if st.button("Sync Price Action Rules", use_container_width=True):
             try:
@@ -1810,6 +1843,10 @@ def render_live_dashboard():
 
     maybe_send_automatic_signal_sms(telem, bridge_url, bridge_secret, req_timeout, balance_usd=balance_val)
 
+    for w in (payload.get("exit_warnings") or [])[-3:]:
+        if isinstance(w, dict) and w.get("message"):
+            st.warning(w["message"])
+
     active_broker_lbl = payload.get("active_broker") or st.session_state.get("login_broker", "DERIV")
     active_server_lbl = payload.get("active_server") or ""
     st.markdown("## ⚡ Live Market Telemetry & Action Signals")
@@ -1832,7 +1869,7 @@ def render_live_dashboard():
         )
     with f_col2:
         st.session_state["telem_actionable_only"] = st.toggle(
-            "⚡ Actionable Only (BUY/SELL)",
+            "⚡ Actionable / HOLD Only",
             value=bool(st.session_state.get("telem_actionable_only", False)),
             key="telem_act_toggle",
         )
@@ -1864,7 +1901,7 @@ def render_live_dashboard():
                 continue
 
             action_val = str(info.get("action") or "WAIT").upper()
-            if actionable_only and action_val not in ("BUY", "SELL"):
+            if actionable_only and action_val not in ACTIONABLE_OR_HOLD:
                 continue
 
             candle_val = info.get("candle_pattern", "-")
@@ -1903,7 +1940,15 @@ def render_live_dashboard():
 
         if rows:
             df_telem = pd.DataFrame(rows)
-            df_telem["_act_rank"] = df_telem["Action"].map(lambda a: 0 if a in ("BUY", "SELL") else 1)
+
+            def _act_rank(a: str) -> int:
+                if a in ("BUY", "SELL"):
+                    return 0
+                if a.startswith("HOLD "):
+                    return 1
+                return 2
+
+            df_telem["_act_rank"] = df_telem["Action"].map(_act_rank)
             df_telem = df_telem.sort_values(by=["_act_rank", "Score"], ascending=[True, False]).drop(columns=["_act_rank"])
             st.dataframe(df_telem, use_container_width=True, hide_index=True)
         else:
