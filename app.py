@@ -13,13 +13,14 @@ st.set_page_config(
     page_title="Malika Price Action Age",
     page_icon="⚡",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 st.markdown(
     """
     <style>
         .block-container {
-            padding-top: 1.5rem;
+            padding-top: 1.25rem;
             padding-bottom: 2rem;
         }
         [data-testid="stToolbar"] {
@@ -28,6 +29,10 @@ st.markdown(
         }
         .stDeployButton {
             display: none;
+        }
+        [data-testid="collapsedControl"] {
+            visibility: visible !important;
+            opacity: 1 !important;
         }
     </style>
     """,
@@ -287,6 +292,50 @@ def format_sr_table_cells(info: dict) -> tuple[str, str]:
     return strength_badge, f"{' · '.join(s_parts)} | {' · '.join(r_parts)}"
 
 
+def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
+    raw_action = str(info.get("action") or "WAIT").strip().upper()
+    gate_reason = str(info.get("gate_reason") or "").strip().upper()
+    bias_txt = str(info.get("htf_trend_bias") or "").upper()
+    bos_txt = str(info.get("bos") or "").upper()
+
+    hinted_side = ""
+    for key in ("signal", "side", "direction", "pending_action", "hold_action", "recommended_action"):
+        val = str(info.get(key) or "").strip().upper()
+        if val in ("BUY", "SELL", "HOLD BUY", "HOLD SELL"):
+            hinted_side = val
+            break
+
+    if not hinted_side:
+        if "BULL" in bias_txt or "UPTREND" in bias_txt or "BULL" in bos_txt:
+            hinted_side = "BUY"
+        elif "BEAR" in bias_txt or "DOWNTREND" in bias_txt or "BEAR" in bos_txt:
+            hinted_side = "SELL"
+
+    if raw_action in ("BUY", "SELL", "HOLD BUY", "HOLD SELL"):
+        action_val = raw_action
+    elif gate_reason == "EXEC_READY" and hinted_side in ("BUY", "SELL"):
+        action_val = hinted_side
+    elif gate_reason.startswith("HOLD") and hinted_side in ("BUY", "SELL"):
+        action_val = f"HOLD {hinted_side}"
+    else:
+        action_val = raw_action
+
+    eligible_exec = (
+        bool(info.get("execution_eligible", False)) or gate_reason == "EXEC_READY"
+    ) and action_val in ("BUY", "SELL")
+
+    if eligible_exec:
+        gate_badge = "EXEC READY"
+    elif action_val.startswith("HOLD "):
+        gate_badge = "HOLD"
+    elif gate_reason:
+        gate_badge = gate_reason.split("|")[0].strip()
+    else:
+        gate_badge = action_val
+
+    return action_val, gate_badge, eligible_exec
+
+
 def extract_row_date_str(row: dict) -> str:
     for key in ("time", "timestamp", "date", "close_time", "open_time", "Time"):
         val = row.get(key)
@@ -479,7 +528,7 @@ def parse_emails(raw_text: str) -> list[str]:
 
 
 def build_default_alert_message(symbol: str, info: dict, include_cta: bool = True, balance_usd: float = 0.0) -> str:
-    action = str(info.get("action") or "WAIT").upper()
+    action, _, _ = resolve_signal_state(info or {})
     _, stars_lbl = format_star_rating(info)
     entry_px = info.get("action_price", info.get("rec_entry", "-"))
     sl_px = info.get("rec_sl_price", "-")
@@ -1189,10 +1238,8 @@ def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret:
     for sym, info in telem.items():
         if not isinstance(info, dict):
             continue
-        action = str(info.get("action") or "WAIT").upper()
-        if action not in ("BUY", "SELL"):
-            continue
-        if not bool(info.get("execution_eligible", True)):
+        action, _, eligible_exec = resolve_signal_state(info)
+        if action not in ("BUY", "SELL") or not eligible_exec:
             continue
 
         entry_px = info.get("action_price", info.get("rec_entry", ""))
@@ -1255,7 +1302,7 @@ def render_alert_feedback(res_json: dict | None):
 
 
 def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.0):
-    action = str(info.get("action") or "WAIT").upper()
+    action, _, _ = resolve_signal_state(info or {})
     _, stars_lbl = format_star_rating(info)
     entry_px = info.get("action_price", info.get("rec_entry", "-"))
     sl_px = info.get("rec_sl_price", "-")
@@ -1912,18 +1959,8 @@ def render_live_dashboard():
             if st.session_state["telem_filter"] == "Major Forex & GOLD (H1)" and is_bc:
                 continue
 
-            action_val = str(info.get("action") or "WAIT").upper()
+            action_val, gate_badge, eligible_exec = resolve_signal_state(info)
             gate_reason = str(info.get("gate_reason") or "").strip().upper()
-            eligible_exec = bool(info.get("execution_eligible", False)) and action_val in ("BUY", "SELL")
-
-            if eligible_exec:
-                gate_badge = "EXEC READY"
-            elif action_val.startswith("HOLD "):
-                gate_badge = f"HOLD ({gate_reason})" if gate_reason else "HOLD"
-            elif gate_reason:
-                gate_badge = gate_reason
-            else:
-                gate_badge = action_val
 
             if actionable_only and not (
                 eligible_exec
@@ -1955,22 +1992,19 @@ def render_live_dashboard():
                     "TF": info.get("entry_tf", "M1" if is_bc else "H1"),
                     "Action": action_val,
                     "Gate": gate_badge,
-                    "Gate Reason": gate_reason or "-",
                     "Score": int(info.get("spike_score", 0)),
-                    "Candle & Shape": candle_val,
-                    "Swing High": info.get("swing_high", "-"),
-                    "Swing Low": info.get("swing_low", "-"),
+                    "Candle": candle_val,
                     "BOS": bos_val,
-                    "HTF Bias": info.get("htf_trend_bias", "-"),
-                    "Alignment": align_val,
                     "Rec Lot": rec_lot_val,
-                    "Entry Px": info.get("action_price", info.get("rec_entry", "-")),
+                    "Entry": info.get("action_price", info.get("rec_entry", "-")),
                     "SL": f"{info.get('rec_sl_price', '-')} (-{info.get('sl_pips', 0)}p)",
                     "TP 1": f"{info.get('rec_tp1_price', '-')} (+{info.get('tp1_pips', 0)}p)",
                     "TP 2": f"{info.get('rec_tp2_price', '-')} (+{info.get('tp2_pips', 0)}p)",
+                    "Alignment": align_val,
                     "S/R Strength": sr_badge,
                     "S/R Levels": sr_line,
                     "Confidence": info.get("confidence", "-"),
+                    "Gate Reason": gate_reason or "-",
                 }
             )
 
