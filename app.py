@@ -30,9 +30,16 @@ st.markdown(
         .stDeployButton {
             display: none;
         }
-        [data-testid="collapsedControl"] {
+        [data-testid="collapsedControl"],
+        [data-testid="stSidebarCollapseButton"],
+        button[kind="headerNoPadding"] {
             visibility: visible !important;
             opacity: 1 !important;
+            display: flex !important;
+        }
+        [data-testid="stSidebar"][aria-expanded="false"] {
+            min-width: 0px !important;
+            margin-left: 0px !important;
         }
     </style>
     """,
@@ -355,6 +362,10 @@ def extract_row_date_str(row: dict) -> str:
 
 
 for k, v in {
+    "cfg_bridge_url": BRIDGE_URL_DEFAULT,
+    "cfg_bridge_secret": BRIDGE_SECRET_DEFAULT,
+    "cfg_req_timeout": 5,
+    "show_top_controls": False,
     "last_payload": None,
     "last_sync_time": None,
     "last_alert_response": None,
@@ -1519,42 +1530,51 @@ def render_sms_pips_and_chat_panel(bridge_secret_val: str, symbol_options: list[
             st.markdown(f"`[{turn.get('time', '')}]` **{who}:** {turn.get('text', '')}")
 
 
-with st.sidebar:
-    st.markdown("### 🎛️ Control Center")
+def render_control_center(prefix: str):
+    bridge_url = st.session_state["cfg_bridge_url"]
+    bridge_secret = st.session_state["cfg_bridge_secret"]
+    req_timeout = int(st.session_state["cfg_req_timeout"])
 
     with st.popover("🔐 MT5 Login & Bridge", use_container_width=True):
-        bridge_url = st.text_input("Bridge URL", value=BRIDGE_URL_DEFAULT)
-        bridge_secret = st.text_input("Bridge Secret Key", value=BRIDGE_SECRET_DEFAULT, type="password")
-        req_timeout = st.slider("Timeout (sec)", min_value=5, max_value=45, value=5)
+        bridge_url = st.text_input("Bridge URL", value=bridge_url, key=f"{prefix}_bridge_url")
+        bridge_secret = st.text_input("Bridge Secret Key", value=bridge_secret, type="password", key=f"{prefix}_bridge_secret")
+        req_timeout = st.slider("Timeout (sec)", min_value=5, max_value=45, value=req_timeout, key=f"{prefix}_timeout")
+        st.session_state["cfg_bridge_url"] = bridge_url
+        st.session_state["cfg_bridge_secret"] = bridge_secret
+        st.session_state["cfg_req_timeout"] = req_timeout
+
         st.divider()
-        acc_type = st.radio("Environment", ["DEMO", "LIVE"], horizontal=True)
+        acc_type = st.radio("Environment", ["DEMO", "LIVE"], horizontal=True, key=f"{prefix}_acc_type")
         prev_broker = st.session_state.get("login_broker", "DERIV")
         prev_acc = st.session_state.get("login_last_acc_type", acc_type)
         selected_broker = st.selectbox(
             "Broker (Deriv / Exness / Headway)",
             options=BROKER_OPTIONS,
             index=BROKER_OPTIONS.index(prev_broker) if prev_broker in BROKER_OPTIONS else 0,
+            key=f"{prefix}_broker",
         )
         if selected_broker != prev_broker or acc_type != prev_acc:
             st.session_state["login_broker"] = selected_broker
             st.session_state["login_last_acc_type"] = acc_type
             st.session_state["login_server_input"] = default_server_for(selected_broker, acc_type)
 
-        login_id = st.number_input("Account ID", value=41028777, step=1)
-        password = st.text_input("Password", type="password")
+        login_id = st.number_input("Account ID", value=41028777, step=1, key=f"{prefix}_login_id")
+        password = st.text_input("Password", type="password", key=f"{prefix}_password")
         server = st.text_input(
             "Server",
             value=st.session_state.get("login_server_input", default_server_for(selected_broker, acc_type)),
+            key=f"{prefix}_server",
         )
         st.session_state["login_server_input"] = server
         terminal_path = st.text_input(
             "MT5 Terminal Path (.exe, optional)",
             value=st.session_state.get("login_terminal_path", ""),
             placeholder="e.g. C:\\Program Files\\MetaTrader 5 EXNESS\\terminal64.exe",
+            key=f"{prefix}_term_path",
         )
         st.session_state["login_terminal_path"] = terminal_path
 
-        if st.button("Connect / Login MT5", use_container_width=True):
+        if st.button("Connect / Login MT5", use_container_width=True, key=f"{prefix}_login_btn"):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/login",
@@ -1581,6 +1601,7 @@ with st.sidebar:
     auto_spike_val = st.toggle(
         "⚡ Auto Execution (B/C M1 + FX/GOLD H1)",
         value=bool(st.session_state["cfg_auto_mode"]),
+        key=f"{prefix}_auto_mode",
     )
     if auto_spike_val != bool(st.session_state["cfg_auto_mode"]):
         st.session_state["cfg_auto_mode"] = auto_spike_val
@@ -1592,23 +1613,23 @@ with st.sidebar:
 
     with st.popover("📰 Economic News Guard", use_container_width=True):
         st.session_state["cfg_news_on"] = st.toggle(
-            "Enable News Guard", value=bool(st.session_state["cfg_news_on"])
+            "Enable News Guard", value=bool(st.session_state["cfg_news_on"]), key=f"{prefix}_news_on"
         )
         st.session_state["cfg_news_pre_min"] = st.number_input(
-            "Lock Before Event (min)", min_value=1, max_value=240, value=int(st.session_state["cfg_news_pre_min"])
+            "Lock Before Event (min)", min_value=1, max_value=240, value=int(st.session_state["cfg_news_pre_min"]), key=f"{prefix}_news_pre"
         )
         st.session_state["cfg_news_post_min"] = st.number_input(
-            "Lock After Event (min)", min_value=0, max_value=240, value=int(st.session_state["cfg_news_post_min"])
+            "Lock After Event (min)", min_value=0, max_value=240, value=int(st.session_state["cfg_news_post_min"]), key=f"{prefix}_news_post"
         )
         st.session_state["cfg_news_block_bc"] = st.checkbox(
-            "Also Pause Boom/Crash on High News", value=bool(st.session_state["cfg_news_block_bc"])
+            "Also Pause Boom/Crash on High News", value=bool(st.session_state["cfg_news_block_bc"]), key=f"{prefix}_news_bc"
         )
 
         st.divider()
         st.markdown("**Quick-Arm Test Alert**")
         q_col1, q_col2 = st.columns(2)
         with q_col1:
-            if st.button("⏱️ Test 15m Alert", use_container_width=True):
+            if st.button("⏱️ Test 15m Alert", use_container_width=True, key=f"{prefix}_t15"):
                 t_15 = (datetime.now() + timedelta(minutes=15)).strftime("%H:%M")
                 st.session_state["cfg_news_events"] = [
                     {
@@ -1626,7 +1647,7 @@ with st.sidebar:
                 except Exception as exc:
                     st.error(f"Failed: {exc}")
         with q_col2:
-            if st.button("⏱️ Test 1h Alert", use_container_width=True):
+            if st.button("⏱️ Test 1h Alert", use_container_width=True, key=f"{prefix}_t60"):
                 t_60 = (datetime.now() + timedelta(minutes=60)).strftime("%H:%M")
                 st.session_state["cfg_news_events"] = [
                     {
@@ -1646,12 +1667,12 @@ with st.sidebar:
 
         st.divider()
         st.markdown("**Add Custom News Event**")
-        new_ccy = st.selectbox("Currency", CURRENCIES, index=0)
-        new_title = st.text_input("Event Name", value="NFP / CPI / Rate Decision")
-        new_time = st.text_input("Event Time (HH:MM, 24h)", value=(datetime.now() + timedelta(minutes=15)).strftime("%H:%M"))
-        new_active = st.checkbox("Active Now", value=True)
+        new_ccy = st.selectbox("Currency", CURRENCIES, index=0, key=f"{prefix}_new_ccy")
+        new_title = st.text_input("Event Name", value="NFP / CPI / Rate Decision", key=f"{prefix}_new_title")
+        new_time = st.text_input("Event Time (HH:MM, 24h)", value=(datetime.now() + timedelta(minutes=15)).strftime("%H:%M"), key=f"{prefix}_new_time")
+        new_active = st.checkbox("Active Now", value=True, key=f"{prefix}_new_active")
 
-        if st.button("➕ Save News Event & Sync", use_container_width=True):
+        if st.button("➕ Save News Event & Sync", use_container_width=True, key=f"{prefix}_save_ev"):
             ev_list = list(st.session_state.get("cfg_news_events") or [])
             ev_list.append(
                 {
@@ -1685,13 +1706,13 @@ with st.sidebar:
             en = st.checkbox(
                 f"{ev.get('currency', 'USD')} @ {ev.get('time_hhmm', '--:--')} — {ev.get('title', 'News')}",
                 value=bool(ev.get("enabled", True)),
-                key=f"news_ev_en_{idx}_{ev.get('id', idx)}",
+                key=f"{prefix}_news_ev_en_{idx}_{ev.get('id', idx)}",
             )
             updated_events.append({**ev, "enabled": en})
 
         c_ev1, c_ev2 = st.columns(2)
         with c_ev1:
-            if st.button("Apply News Guard", use_container_width=True):
+            if st.button("Apply News Guard", use_container_width=True, key=f"{prefix}_apply_news"):
                 st.session_state["cfg_news_events"] = updated_events
                 try:
                     push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
@@ -1699,7 +1720,7 @@ with st.sidebar:
                 except Exception as exc:
                     st.error(f"Failed: {exc}")
         with c_ev2:
-            if st.button("Clear Events", use_container_width=True):
+            if st.button("Clear Events", use_container_width=True, key=f"{prefix}_clear_news"):
                 st.session_state["cfg_news_events"] = []
                 try:
                     push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
@@ -1711,16 +1732,19 @@ with st.sidebar:
         st.session_state["cfg_auto_pick"] = st.toggle(
             "Auto-Pick Top Action-Price Pairs",
             value=st.session_state["cfg_auto_pick"],
+            key=f"{prefix}_auto_pick",
         )
         st.session_state["cfg_trend_only_pick"] = st.toggle(
             "Prioritize Aligned Trends Only",
             value=st.session_state["cfg_trend_only_pick"],
+            key=f"{prefix}_trend_pick",
         )
         cad_opts = ["MINUTE", "HOURLY", "DAILY"]
         st.session_state["cfg_pick_cadence"] = st.selectbox(
             "Scanner Cadence",
             options=cad_opts,
             index=cad_opts.index(st.session_state["cfg_pick_cadence"]),
+            key=f"{prefix}_cadence",
         )
 
         pick_options = [1, 2, 3, 4, 5]
@@ -1733,11 +1757,13 @@ with st.sidebar:
             options=pick_options,
             index=pick_options.index(current_pick),
             horizontal=True,
+            key=f"{prefix}_pick_count",
         )
         st.divider()
         st.session_state["cfg_use_schedule"] = st.toggle(
             "Daily Rotation Priority (Boom/Crash + Forex + GOLD)",
             value=st.session_state["cfg_use_schedule"],
+            key=f"{prefix}_use_sched",
         )
         today_name = datetime.now().strftime("%A")
         st.caption(f"Today ({today_name}) Schedule: {', '.join(FALLBACK_WEEKLY_SCHEDULE.get(today_name, []))}")
@@ -1747,10 +1773,11 @@ with st.sidebar:
                 "Manual B/C Pairs (Deriv Boom & Crash)",
                 options=ALL_BOOM_CRASH,
                 default=[s for s in clean_bc_list(st.session_state["cfg_symbols"]) if s in ALL_BOOM_CRASH],
+                key=f"{prefix}_manual_bc",
             )
             st.session_state["cfg_symbols"] = clean_bc_list(picked)
 
-        if st.button("Apply & Re-Pick Now", use_container_width=True):
+        if st.button("Apply & Re-Pick Now", use_container_width=True, key=f"{prefix}_repick"):
             try:
                 push_mode_settings(
                     bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
@@ -1769,29 +1796,30 @@ with st.sidebar:
 
     with st.popover("🧠 Price Action Rules & SL/TP", use_container_width=True):
         st.session_state["cfg_htf_trend_on"] = st.toggle(
-            "Require HTF Structure Alignment", value=bool(st.session_state["cfg_htf_trend_on"])
+            "Require HTF Structure Alignment", value=bool(st.session_state["cfg_htf_trend_on"]), key=f"{prefix}_htf_on"
         )
         st.session_state["cfg_htf_confirm_h4_d1"] = st.toggle(
-            "Confirm H1 with H4 / D1 Trend", value=bool(st.session_state["cfg_htf_confirm_h4_d1"])
+            "Confirm H1 with H4 / D1 Trend", value=bool(st.session_state["cfg_htf_confirm_h4_d1"]), key=f"{prefix}_htf_h4"
         )
         st.session_state["cfg_htf_strict_all"] = st.toggle(
             "Strict All-TF Alignment (D1 + H4 + H1 Must Match)",
             value=bool(st.session_state.get("cfg_htf_strict_all", True)),
+            key=f"{prefix}_htf_strict",
         )
         st.session_state["cfg_m1_pullback_filter"] = st.toggle(
-            "M1 Pullback / Structure Filter", value=bool(st.session_state["cfg_m1_pullback_filter"])
+            "M1 Pullback / Structure Filter", value=bool(st.session_state["cfg_m1_pullback_filter"]), key=f"{prefix}_m1_pb"
         )
         st.session_state["cfg_min_spike_score"] = st.slider(
-            "Min Boom/Crash PA Score", 45, 95, int(st.session_state["cfg_min_spike_score"])
+            "Min Boom/Crash PA Score", 45, 95, int(st.session_state["cfg_min_spike_score"]), key=f"{prefix}_min_bc"
         )
         st.session_state["cfg_min_fx_score"] = st.slider(
-            "Min Forex/GOLD PA Score", 45, 95, int(st.session_state["cfg_min_fx_score"])
+            "Min Forex/GOLD PA Score", 45, 95, int(st.session_state["cfg_min_fx_score"]), key=f"{prefix}_min_fx"
         )
         st.session_state["cfg_h1_sl_mult"] = st.number_input(
-            "SL ATR Multiplier", min_value=0.3, max_value=5.0, value=float(st.session_state["cfg_h1_sl_mult"]), step=0.1
+            "SL ATR Multiplier", min_value=0.3, max_value=5.0, value=float(st.session_state["cfg_h1_sl_mult"]), step=0.1, key=f"{prefix}_sl_mult"
         )
         st.session_state["cfg_h1_tp_rr"] = st.number_input(
-            "TP Risk:Reward Ratio", min_value=1.0, max_value=6.0, value=float(st.session_state["cfg_h1_tp_rr"]), step=0.25
+            "TP Risk:Reward Ratio", min_value=1.0, max_value=6.0, value=float(st.session_state["cfg_h1_tp_rr"]), step=0.25, key=f"{prefix}_tp_rr"
         )
         tp_opts = ["TP1", "TP2", "TP3"]
         cur_tp_target = str(st.session_state.get("cfg_tp_order_target", "TP2")).upper()
@@ -1799,22 +1827,24 @@ with st.sidebar:
             "MT5 Order TP Target",
             options=tp_opts,
             index=tp_opts.index(cur_tp_target) if cur_tp_target in tp_opts else 1,
+            key=f"{prefix}_tp_target",
         )
         st.session_state["cfg_trail_sl_on"] = st.toggle(
-            "Trailing Profit Lock SL", value=bool(st.session_state["cfg_trail_sl_on"])
+            "Trailing Profit Lock SL", value=bool(st.session_state["cfg_trail_sl_on"]), key=f"{prefix}_trail"
         )
         st.divider()
         st.session_state["cfg_auto_exit_on_flip"] = st.toggle(
-            "Auto-Exit on Confirmed Reversal", value=bool(st.session_state.get("cfg_auto_exit_on_flip", True))
+            "Auto-Exit on Confirmed Reversal", value=bool(st.session_state.get("cfg_auto_exit_on_flip", True)), key=f"{prefix}_exit_flip"
         )
         st.session_state["cfg_exit_confirm_bars"] = st.slider(
-            "Reversal Confirm Bars", 1, 6, int(st.session_state.get("cfg_exit_confirm_bars", 2))
+            "Reversal Confirm Bars", 1, 6, int(st.session_state.get("cfg_exit_confirm_bars", 2)), key=f"{prefix}_exit_bars"
         )
         st.session_state["cfg_exit_cut_loss_on_flip"] = st.checkbox(
             "Also Cut Losing Trades on Confirmed Flip",
             value=bool(st.session_state.get("cfg_exit_cut_loss_on_flip", False)),
+            key=f"{prefix}_exit_cut",
         )
-        if st.button("Sync Price Action Rules", use_container_width=True):
+        if st.button("Sync Price Action Rules", use_container_width=True, key=f"{prefix}_sync_pa"):
             try:
                 push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
                 st.success("Price Action rules synced to bridge")
@@ -1828,12 +1858,12 @@ with st.sidebar:
         manual_choices = list(
             dict.fromkeys(list(cur_telem_m.keys()) + ALL_ALERT_SYMBOLS + list(broker_syms_m[:60]))
         )
-        order_sym = st.selectbox("Pair / Symbol", options=manual_choices, index=0)
+        order_sym = st.selectbox("Pair / Symbol", options=manual_choices, index=0, key=f"{prefix}_ord_sym")
         cur_bal_m = float(cur_payload_m.get("balance") or 0.0)
         rec_lot_m, rec_tier_m = recommend_lot_size(cur_bal_m, order_sym, cur_telem_m.get(order_sym))
         st.caption(f"Recommended Lot for {order_sym}: **{rec_lot_m}** ({rec_tier_m})")
         default_side_idx = 0 if "BOOM" in order_sym.upper() else (1 if "CRASH" in order_sym.upper() else 0)
-        order_side = st.radio("Side", ["BUY", "SELL"], index=default_side_idx, horizontal=True)
+        order_side = st.radio("Side", ["BUY", "SELL"], index=default_side_idx, horizontal=True, key=f"{prefix}_ord_side")
         default_lot_val = (
             rec_lot_m
             if cur_bal_m > 0
@@ -1843,8 +1873,8 @@ with st.sidebar:
                 else float(st.session_state["cfg_lot"])
             )
         )
-        order_lot = st.number_input("Lot", min_value=0.01, max_value=10.0, value=float(default_lot_val), step=0.01)
-        if st.button("🚀 Place Order @ Action Px", use_container_width=True):
+        order_lot = st.number_input("Lot", min_value=0.01, max_value=10.0, value=float(default_lot_val), step=0.01, key=f"{prefix}_ord_lot")
+        if st.button("🚀 Place Order @ Action Px", use_container_width=True, key=f"{prefix}_place_ord"):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/trade",
@@ -1863,7 +1893,7 @@ with st.sidebar:
                     st.error(resp_j.get("message", "Order failed"))
             except Exception as exc:
                 st.error(f"Order error: {exc}")
-        if st.button("🛑 Close All Bot Trades", use_container_width=True):
+        if st.button("🛑 Close All Bot Trades", use_container_width=True, key=f"{prefix}_close_all"):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/close_all", json={"secret": bridge_secret}, timeout=req_timeout
@@ -1874,12 +1904,21 @@ with st.sidebar:
 
     st.divider()
     st.session_state["cfg_auto_refresh"] = st.toggle(
-        "🔄 Auto-Refresh (3s)", value=bool(st.session_state["cfg_auto_refresh"])
+        "🔄 Auto-Refresh (3s)", value=bool(st.session_state["cfg_auto_refresh"]), key=f"{prefix}_auto_ref"
     )
+
+
+with st.sidebar:
+    st.markdown("### 🎛️ Control Center")
+    render_control_center("sb")
 
 
 @st.fragment(run_every=3 if st.session_state.get("cfg_auto_refresh") else None)
 def render_live_dashboard():
+    bridge_url = st.session_state["cfg_bridge_url"]
+    bridge_secret = st.session_state["cfg_bridge_secret"]
+    req_timeout = int(st.session_state["cfg_req_timeout"])
+
     try:
         fetch_status(
             bridge_url,
@@ -1914,6 +1953,32 @@ def render_live_dashboard():
         + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
         + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}`"
     )
+
+    top_c1, top_c2, top_c3 = st.columns([2.2, 2.0, 5.8])
+    with top_c1:
+        if st.button("🎛️ Control Center Drawer", use_container_width=True, key="top_drawer_btn"):
+            st.session_state["show_top_controls"] = not st.session_state.get("show_top_controls", False)
+    with top_c2:
+        if st.button("🔄 Force Sync Now", use_container_width=True, key="top_sync_btn"):
+            try:
+                fetch_status(
+                    bridge_url,
+                    bridge_secret,
+                    st.session_state["cfg_symbols"],
+                    st.session_state["cfg_use_schedule"],
+                    req_timeout,
+                    force_hydrate=True,
+                )
+                st.toast("Synced with MT5 bridge")
+            except Exception as exc:
+                st.error(f"Sync failed: {exc}")
+    with top_c3:
+        st.caption("Tip: If the left sidebar stays hidden in app mode, open the drawer here or press Ctrl+Shift+R.")
+
+    if st.session_state.get("show_top_controls"):
+        with st.container(border=True):
+            st.markdown("### 🎛️ Control Center (Drawer)")
+            render_control_center("top")
 
     f_col1, f_col2, f_col3 = st.columns([2, 1.5, 2.5])
     with f_col1:
