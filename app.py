@@ -248,6 +248,14 @@ def recommend_lot_size(balance_usd: float, symbol: str, info: dict | None = None
     return round(min(1.50, max(0.20, (bal / 10000.0) * 0.20)), 2), "$10k+ (FX)"
 
 
+def format_star_rating(info: dict | None) -> tuple[int, str]:
+    d = info or {}
+    stars = int(d.get("strength_stars", 1) or 1)
+    stars = max(1, min(5, stars))
+    label = str(d.get("strength_stars_label") or ("★" * stars) + ("☆" * (5 - stars)))
+    return stars, label
+
+
 def format_sr_table_cells(info: dict) -> tuple[str, str]:
     sr = info.get("sr_levels") or {}
     comb = sr.get("combined") or {}
@@ -472,6 +480,7 @@ def parse_emails(raw_text: str) -> list[str]:
 
 def build_default_alert_message(symbol: str, info: dict, include_cta: bool = True, balance_usd: float = 0.0) -> str:
     action = str(info.get("action") or "WAIT").upper()
+    _, stars_lbl = format_star_rating(info)
     entry_px = info.get("action_price", info.get("rec_entry", "-"))
     sl_px = info.get("rec_sl_price", "-")
     sl_pips = info.get("sl_pips", 0)
@@ -488,7 +497,7 @@ def build_default_alert_message(symbol: str, info: dict, include_cta: bool = Tru
     _, sr_line = format_sr_table_cells(info or {})
     rec_lot, _ = recommend_lot_size(balance_usd, symbol, info)
     msg = (
-        f"⚡ {symbol} | {action}\n"
+        f"⚡ {symbol} | {action} {stars_lbl}\n"
         f"Entry: {entry_px} | Rec Lot: {rec_lot}\n"
         f"SL: {sl_px} (-{sl_pips} pips)\n"
         f"TP1: {tp1_px} (+{tp1_pips} pips)\n"
@@ -626,7 +635,6 @@ def fetch_status(
         )
         r.raise_for_status()
         payload = normalize_state_payload(r.json())
-
     st.session_state["last_payload"] = payload
     if payload.get("status") == "connected":
         st.session_state["last_sync_time"] = datetime.now().strftime("%H:%M:%S")
@@ -1184,6 +1192,8 @@ def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret:
         action = str(info.get("action") or "WAIT").upper()
         if action not in ("BUY", "SELL"):
             continue
+        if not bool(info.get("execution_eligible", True)):
+            continue
 
         entry_px = info.get("action_price", info.get("rec_entry", ""))
         sl_px = info.get("rec_sl_price", "")
@@ -1246,6 +1256,7 @@ def render_alert_feedback(res_json: dict | None):
 
 def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.0):
     action = str(info.get("action") or "WAIT").upper()
+    _, stars_lbl = format_star_rating(info)
     entry_px = info.get("action_price", info.get("rec_entry", "-"))
     sl_px = info.get("rec_sl_price", "-")
     sl_pips = info.get("sl_pips", 0)
@@ -1266,7 +1277,7 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
     tp_usd = info.get("rec_tp_usd", 0.0)
 
     st.markdown(
-        f"#### 📏 Pips Breakdown & Price Action — {symbol} ({action}) · **Rec Lot: `{rec_lot}`** ({tier_lbl}) · **{sr_badge}**"
+        f"#### 📏 Pips Breakdown & Price Action — {symbol} ({action} · {stars_lbl}) · **Rec Lot: `{rec_lot}`** ({tier_lbl}) · **{sr_badge}**"
     )
     st.caption(
         f"Candle/Shape: **{candle_txt}** | Swings High/Low: **{sw_h} / {sw_l}** ({bos_txt}) | "
@@ -1901,14 +1912,17 @@ def render_live_dashboard():
                 continue
 
             action_val = str(info.get("action") or "WAIT").upper()
-            if actionable_only and action_val not in ACTIONABLE_OR_HOLD:
+            eligible_exec = bool(info.get("execution_eligible", False)) and action_val in ("BUY", "SELL")
+            gate_badge = "EXEC READY" if eligible_exec else action_val
+            if actionable_only and not (eligible_exec or action_val.startswith("HOLD ")):
                 continue
 
             candle_val = info.get("candle_pattern", "-")
             bos_val = info.get("bos", "NONE")
             align_val = info.get("htf_align_status", "-")
+            stars_num, stars_lbl = format_star_rating(info)
             if search_q:
-                haystack = f"{sym} {action_val} {candle_val} {bos_val} {align_val}".lower()
+                haystack = f"{sym} {action_val} {gate_badge} {stars_lbl} {candle_val} {bos_val} {align_val}".lower()
                 if search_q not in haystack:
                     continue
 
@@ -1916,10 +1930,13 @@ def render_live_dashboard():
             rec_lot_val, _ = recommend_lot_size(balance_val, sym, info)
             rows.append(
                 {
+                    "_stars": stars_num,
                     "Priority": "⭐" if sym in active_set else "",
+                    "Rating": stars_lbl,
                     "Symbol": sym,
                     "TF": info.get("entry_tf", "M1" if is_bc else "H1"),
                     "Action": action_val,
+                    "Gate": gate_badge,
                     "Score": int(info.get("spike_score", 0)),
                     "Candle & Shape": candle_val,
                     "Swing High": info.get("swing_high", "-"),
@@ -1949,7 +1966,13 @@ def render_live_dashboard():
                 return 2
 
             df_telem["_act_rank"] = df_telem["Action"].map(_act_rank)
-            df_telem = df_telem.sort_values(by=["_act_rank", "Score"], ascending=[True, False]).drop(columns=["_act_rank"])
+            df_telem = (
+                df_telem.sort_values(
+                    by=["_stars", "_act_rank", "Score"],
+                    ascending=[False, True, False],
+                )
+                .drop(columns=["_stars", "_act_rank"])
+            )
             st.dataframe(df_telem, use_container_width=True, hide_index=True)
         else:
             st.info("No instruments match the active filter.")
