@@ -5,6 +5,7 @@ import os
 import re
 import smtplib
 import urllib.request
+import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
@@ -45,6 +46,45 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+_ARROW_PLACEHOLDERS = {"-", "—", "–", "N/A", "NA", "NONE", "NULL", "NAN", ""}
+
+
+def make_arrow_safe(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return df
+    out = df.copy()
+    for col in out.columns:
+        if out[col].dtype == object or str(out[col].dtype).startswith("string"):
+            raw_str = out[col].where(out[col].notna(), None).astype("string").str.strip()
+            upper_str = raw_str.str.upper()
+            is_placeholder = raw_str.isna() | upper_str.isin(_ARROW_PLACEHOLDERS)
+            non_placeholder = raw_str[~is_placeholder]
+
+            if non_placeholder.empty:
+                out[col] = raw_str.fillna("").astype(str)
+                continue
+
+            numeric_candidate = pd.to_numeric(non_placeholder, errors="coerce")
+            if numeric_candidate.notna().all():
+                out[col] = np.nan
+                out.loc[non_placeholder.index, col] = numeric_candidate.to_numpy(dtype=float)
+                out[col] = pd.to_numeric(out[col], errors="coerce")
+            else:
+                out[col] = raw_str.fillna("-").astype(str)
+    return out
+
+
+def render_safe_dataframe(df: pd.DataFrame, *, editor: bool = False, **kwargs):
+    safe_df = make_arrow_safe(df)
+    if "use_container_width" in kwargs:
+        use_wide = kwargs.pop("use_container_width")
+        kwargs.setdefault("width", "stretch" if use_wide else "content")
+    kwargs.setdefault("width", "stretch")
+    if editor:
+        return st.data_editor(safe_df, **kwargs)
+    return st.dataframe(safe_df, **kwargs)
+
 
 try:
     from sms_alert import format_edge_alert, send_signal_sms
@@ -177,7 +217,7 @@ FALLBACK_WEEKLY_SCHEDULE = {
 
 def get_market_status(now_utc: datetime | None = None) -> dict:
     now = now_utc or datetime.now(timezone.utc)
-    weekday = now.weekday()  # Mon=0 .. Sat=5, Sun=6
+    weekday = now.weekday()
     forex_closed = (
         weekday == 5
         or (weekday == 4 and now.hour >= 22)
@@ -1421,7 +1461,7 @@ def render_alert_feedback(res_json: dict | None):
     results_list = res_json.get("results") or []
     if results_list:
         preview_df = pd.DataFrame(results_list[:50])
-        st.dataframe(preview_df, use_container_width=True, hide_index=True)
+        render_safe_dataframe(preview_df, width="stretch", hide_index=True)
         if len(results_list) > 50:
             st.caption(f"Showing first 50 of {len(results_list)} delivery results.")
 
@@ -1479,7 +1519,7 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
             {"Level": "TP 3", "Price": tp3_px, "Pips": f"+{tp3_pips}"},
         ]
     )
-    st.dataframe(pips_df, use_container_width=True, hide_index=True)
+    render_safe_dataframe(pips_df, width="stretch", hide_index=True)
 
     htf_sw = info.get("htf_swings") or {}
     if htf_sw:
@@ -1495,7 +1535,7 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
             if isinstance(v, dict)
         ]
         if sw_rows:
-            st.dataframe(pd.DataFrame(sw_rows), use_container_width=True, hide_index=True)
+            render_safe_dataframe(pd.DataFrame(sw_rows), width="stretch", hide_index=True)
 
 
 def render_sr_levels_panel(symbol: str, info: dict, selected_tf: str):
@@ -1524,7 +1564,7 @@ def render_sr_levels_panel(symbol: str, info: dict, selected_tf: str):
                 }
                 for i, r in enumerate(res_items)
             ]
-            st.dataframe(pd.DataFrame(r_rows), use_container_width=True, hide_index=True)
+            render_safe_dataframe(pd.DataFrame(r_rows), width="stretch", hide_index=True)
         else:
             st.caption("No resistance levels above current price in this view.")
 
@@ -1541,7 +1581,7 @@ def render_sr_levels_panel(symbol: str, info: dict, selected_tf: str):
                 }
                 for i, s in enumerate(sup_items)
             ]
-            st.dataframe(pd.DataFrame(s_rows), use_container_width=True, hide_index=True)
+            render_safe_dataframe(pd.DataFrame(s_rows), width="stretch", hide_index=True)
         else:
             st.caption("No support levels below current price in this view.")
 
@@ -1609,7 +1649,7 @@ def render_sms_pips_and_chat_panel(bridge_secret_val: str, symbol_options: list[
             key="sms_custom_text",
         )
 
-    if st.button("Send via SMS Service", key="sms_send_btn", use_container_width=True):
+    if st.button("Send via SMS Service", key="sms_send_btn", width="stretch"):
         payload = {
             "secret": bridge_secret_val,
             "message_type": msg_mode,
@@ -1650,7 +1690,7 @@ def render_control_center(prefix: str):
     bridge_secret = st.session_state["cfg_bridge_secret"]
     req_timeout = int(st.session_state["cfg_req_timeout"])
 
-    with st.popover("🔐 MT5 Login & Bridge", use_container_width=True):
+    with st.popover("🔐 MT5 Login & Bridge", width="stretch"):
         bridge_url = st.text_input("Bridge URL", value=bridge_url, key=f"{prefix}_bridge_url")
         bridge_secret = st.text_input("Bridge Secret Key", value=bridge_secret, type="password", key=f"{prefix}_bridge_secret")
         req_timeout = st.slider("Timeout (sec)", min_value=5, max_value=45, value=req_timeout, key=f"{prefix}_timeout")
@@ -1689,7 +1729,7 @@ def render_control_center(prefix: str):
         )
         st.session_state["login_terminal_path"] = terminal_path
 
-        if st.button("Connect / Login MT5", use_container_width=True, key=f"{prefix}_login_btn"):
+        if st.button("Connect / Login MT5", width="stretch", key=f"{prefix}_login_btn"):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/login",
@@ -1726,7 +1766,7 @@ def render_control_center(prefix: str):
         except Exception as exc:
             st.error(f"Mode update failed: {exc}")
 
-    with st.popover("📰 Economic News Guard", use_container_width=True):
+    with st.popover("📰 Economic News Guard", width="stretch"):
         st.session_state["cfg_news_on"] = st.toggle(
             "Enable News Guard", value=bool(st.session_state["cfg_news_on"]), key=f"{prefix}_news_on"
         )
@@ -1744,7 +1784,7 @@ def render_control_center(prefix: str):
         st.markdown("**Quick-Arm Test Alert**")
         q_col1, q_col2 = st.columns(2)
         with q_col1:
-            if st.button("⏱️ Test 15m Alert", use_container_width=True, key=f"{prefix}_t15"):
+            if st.button("⏱️ Test 15m Alert", width="stretch", key=f"{prefix}_t15"):
                 t_15 = (datetime.now() + timedelta(minutes=15)).strftime("%H:%M")
                 st.session_state["cfg_news_events"] = [
                     {
@@ -1762,7 +1802,7 @@ def render_control_center(prefix: str):
                 except Exception as exc:
                     st.error(f"Failed: {exc}")
         with q_col2:
-            if st.button("⏱️ Test 1h Alert", use_container_width=True, key=f"{prefix}_t60"):
+            if st.button("⏱️ Test 1h Alert", width="stretch", key=f"{prefix}_t60"):
                 t_60 = (datetime.now() + timedelta(minutes=60)).strftime("%H:%M")
                 st.session_state["cfg_news_events"] = [
                     {
@@ -1787,7 +1827,7 @@ def render_control_center(prefix: str):
         new_time = st.text_input("Event Time (HH:MM, 24h)", value=(datetime.now() + timedelta(minutes=15)).strftime("%H:%M"), key=f"{prefix}_new_time")
         new_active = st.checkbox("Active Now", value=True, key=f"{prefix}_new_active")
 
-        if st.button("➕ Save News Event & Sync", use_container_width=True, key=f"{prefix}_save_ev"):
+        if st.button("➕ Save News Event & Sync", width="stretch", key=f"{prefix}_save_ev"):
             ev_list = list(st.session_state.get("cfg_news_events") or [])
             ev_list.append(
                 {
@@ -1827,7 +1867,7 @@ def render_control_center(prefix: str):
 
         c_ev1, c_ev2 = st.columns(2)
         with c_ev1:
-            if st.button("Apply News Guard", use_container_width=True, key=f"{prefix}_apply_news"):
+            if st.button("Apply News Guard", width="stretch", key=f"{prefix}_apply_news"):
                 st.session_state["cfg_news_events"] = updated_events
                 try:
                     push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
@@ -1835,7 +1875,7 @@ def render_control_center(prefix: str):
                 except Exception as exc:
                     st.error(f"Failed: {exc}")
         with c_ev2:
-            if st.button("Clear Events", use_container_width=True, key=f"{prefix}_clear_news"):
+            if st.button("Clear Events", width="stretch", key=f"{prefix}_clear_news"):
                 st.session_state["cfg_news_events"] = []
                 try:
                     push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
@@ -1843,7 +1883,7 @@ def render_control_center(prefix: str):
                 except Exception as exc:
                     st.error(f"Failed: {exc}")
 
-    with st.popover("🔄 Unified Schedule & Top Priorities", use_container_width=True):
+    with st.popover("🔄 Unified Schedule & Top Priorities", width="stretch"):
         st.session_state["cfg_auto_pick"] = st.toggle(
             "Auto-Pick Top Action-Price Pairs",
             value=st.session_state["cfg_auto_pick"],
@@ -1891,7 +1931,7 @@ def render_control_center(prefix: str):
             )
             st.session_state["cfg_symbols"] = clean_bc_list(picked)
 
-        if st.button("Apply & Re-Pick Now", use_container_width=True, key=f"{prefix}_repick"):
+        if st.button("Apply & Re-Pick Now", width="stretch", key=f"{prefix}_repick"):
             try:
                 push_mode_settings(
                     bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout, force_repick=True
@@ -1908,7 +1948,7 @@ def render_control_center(prefix: str):
             except Exception as exc:
                 st.error(f"Update failed: {exc}")
 
-    with st.popover("🧠 Price Action Rules & SL/TP", use_container_width=True):
+    with st.popover("🧠 Price Action Rules & SL/TP", width="stretch"):
         st.session_state["cfg_htf_trend_on"] = st.toggle(
             "Require HTF Structure Alignment", value=bool(st.session_state["cfg_htf_trend_on"]), key=f"{prefix}_htf_on"
         )
@@ -1958,14 +1998,14 @@ def render_control_center(prefix: str):
             value=bool(st.session_state.get("cfg_exit_cut_loss_on_flip", False)),
             key=f"{prefix}_exit_cut",
         )
-        if st.button("Sync Price Action Rules", use_container_width=True, key=f"{prefix}_sync_pa"):
+        if st.button("Sync Price Action Rules", width="stretch", key=f"{prefix}_sync_pa"):
             try:
                 push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
                 st.success("Price Action rules synced to bridge")
             except Exception as exc:
                 st.error(f"Sync failed: {exc}")
 
-    with st.popover("🎯 Manual Order / Close All", use_container_width=True):
+    with st.popover("🎯 Manual Order / Close All", width="stretch"):
         cur_payload_m = st.session_state.get("last_payload") or {}
         cur_telem_m = cur_payload_m.get("symbol_telemetry") or {}
         broker_syms_m = cur_payload_m.get("available_broker_symbols") or []
@@ -1988,7 +2028,7 @@ def render_control_center(prefix: str):
             )
         )
         order_lot = st.number_input("Lot", min_value=0.01, max_value=10.0, value=float(default_lot_val), step=0.01, key=f"{prefix}_ord_lot")
-        if st.button("🚀 Place Order @ Action Px", use_container_width=True, key=f"{prefix}_place_ord"):
+        if st.button("🚀 Place Order @ Action Px", width="stretch", key=f"{prefix}_place_ord"):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/trade",
@@ -2007,7 +2047,7 @@ def render_control_center(prefix: str):
                     st.error(resp_j.get("message", "Order failed"))
             except Exception as exc:
                 st.error(f"Order error: {exc}")
-        if st.button("🛑 Close All Bot Trades", use_container_width=True, key=f"{prefix}_close_all"):
+        if st.button("🛑 Close All Bot Trades", width="stretch", key=f"{prefix}_close_all"):
             try:
                 r = requests.post(
                     f"{bridge_url.rstrip('/')}/close_all", json={"secret": bridge_secret}, timeout=req_timeout
@@ -2071,10 +2111,10 @@ def render_live_dashboard():
 
     top_c1, top_c2, top_c3 = st.columns([2.2, 2.0, 5.8])
     with top_c1:
-        if st.button("🎛️ Control Center Drawer", use_container_width=True, key="top_drawer_btn"):
+        if st.button("🎛️ Control Center Drawer", width="stretch", key="top_drawer_btn"):
             st.session_state["show_top_controls"] = not st.session_state.get("show_top_controls", False)
     with top_c2:
-        if st.button("🔄 Force Sync Now", use_container_width=True, key="top_sync_btn"):
+        if st.button("🔄 Force Sync Now", width="stretch", key="top_sync_btn"):
             try:
                 fetch_status(
                     bridge_url,
@@ -2258,9 +2298,9 @@ def render_live_dashboard():
                         "Confidence": st.column_config.TextColumn("Confidence", width="medium"),
                     }
                 )
-            st.dataframe(
+            render_safe_dataframe(
                 df_telem,
-                use_container_width=True,
+                width="stretch",
                 hide_index=True,
                 column_config=col_cfg,
             )
@@ -2268,7 +2308,7 @@ def render_live_dashboard():
             st.info("No instruments match the active filter.")
 
         st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-        if st.button("📏 Pips Breakdown & Swing Structure", use_container_width=True):
+        if st.button("📏 Pips Breakdown & Swing Structure", width="stretch"):
             st.session_state["show_pips_section"] = not st.session_state["show_pips_section"]
         if st.session_state["show_pips_section"]:
             with st.container(border=True):
@@ -2288,7 +2328,7 @@ def render_live_dashboard():
         st.markdown("</div>", unsafe_allow_html=True)
 
         st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-        if st.button("📊 Support & Resistance Lines (MTF)", use_container_width=True):
+        if st.button("📊 Support & Resistance Lines (MTF)", width="stretch"):
             st.session_state["show_sr_section"] = not st.session_state["show_sr_section"]
         if st.session_state["show_sr_section"]:
             with st.container(border=True):
@@ -2319,7 +2359,7 @@ def render_live_dashboard():
         st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    if st.button("📣 Send Signals (WhatsApp, SMS, Telegram, Email & TikTok)", use_container_width=True):
+    if st.button("📣 Send Signals (WhatsApp, SMS, Telegram, Email & TikTok)", width="stretch"):
         st.session_state["show_alert_section"] = not st.session_state["show_alert_section"]
     if st.session_state["show_alert_section"]:
         with st.container(border=True):
@@ -2415,7 +2455,7 @@ def render_live_dashboard():
                     )
                 with t_col2:
                     st.markdown("<br>", unsafe_allow_html=True)
-                    if st.button("🧪 Send Test SMS Now", key="at_send_test_btn", use_container_width=True):
+                    if st.button("🧪 Send Test SMS Now", key="at_send_test_btn", width="stretch"):
                         test_txt = f"Malika Action Price Edge test alert ({'Sandbox' if st.session_state.get('at_use_sandbox', True) else 'Live'})"
                         ok_t, det_t = send_africastalking_sms_alert(test_sms_phone.strip(), test_txt)
                         st.session_state["last_sms_test"] = {
@@ -2491,7 +2531,7 @@ def render_live_dashboard():
                 )
 
             total_targets = len(parsed_phones) + len(parsed_emails) + len(parsed_tiktok)
-            if st.button(f"🚀 Send Alert ({total_targets} recipient(s))", use_container_width=True):
+            if st.button(f"🚀 Send Alert ({total_targets} recipient(s))", width="stretch"):
                 dispatch_bulk_pips_alert(
                     bridge_url=bridge_url,
                     bridge_secret=bridge_secret,
@@ -2514,7 +2554,7 @@ def render_live_dashboard():
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    if st.button("💬 Communication & Malika Chat (Reply / Feed)", use_container_width=True):
+    if st.button("💬 Communication & Malika Chat (Reply / Feed)", width="stretch"):
         st.session_state["show_comm_chat_section"] = not st.session_state["show_comm_chat_section"]
     if st.session_state["show_comm_chat_section"]:
         with st.container(border=True):
@@ -2627,13 +2667,13 @@ def render_live_dashboard():
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    if st.button("📂 Open Positions", use_container_width=True):
+    if st.button("📂 Open Positions", width="stretch"):
         st.session_state["show_positions_section"] = not st.session_state["show_positions_section"]
     if st.session_state["show_positions_section"]:
         with st.container(border=True):
             st.markdown("#### 📂 Open MT5 Positions")
             if open_trades:
-                st.dataframe(pd.DataFrame(open_trades), use_container_width=True, hide_index=True)
+                render_safe_dataframe(pd.DataFrame(open_trades), width="stretch", hide_index=True)
                 tickets = [
                     int(t["Ticket"])
                     for t in open_trades
@@ -2645,7 +2685,7 @@ def render_live_dashboard():
                         sel_ticket = st.selectbox("Select Position Ticket to Close", options=tickets)
                     with c_cl2:
                         st.markdown("<br>", unsafe_allow_html=True)
-                        if st.button("❌ Close Selected", use_container_width=True):
+                        if st.button("❌ Close Selected", width="stretch"):
                             try:
                                 r = requests.post(
                                     f"{bridge_url.rstrip('/')}/close",
@@ -2660,7 +2700,7 @@ def render_live_dashboard():
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown('<div class="tool-slot">', unsafe_allow_html=True)
-    if st.button("📜 Activity Logs & Closed Trade Ledger", use_container_width=True):
+    if st.button("📜 Activity Logs & Closed Trade Ledger", width="stretch"):
         st.session_state["show_logs_ledger_section"] = not st.session_state["show_logs_ledger_section"]
     if st.session_state["show_logs_ledger_section"]:
         with st.container(border=True):
@@ -2683,7 +2723,7 @@ def render_live_dashboard():
                     today_str = datetime.now().strftime("%Y-%m-%d")
                     df_led = df_led[df_led.apply(lambda r: extract_row_date_str(r.to_dict()) == today_str, axis=1)]
                 if not df_led.empty:
-                    st.dataframe(df_led, use_container_width=True, hide_index=True)
+                    render_safe_dataframe(df_led, width="stretch", hide_index=True)
                 else:
                     st.caption("No closed trades recorded for today.")
             else:
