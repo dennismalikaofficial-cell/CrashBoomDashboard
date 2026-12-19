@@ -437,16 +437,19 @@ def format_sr_table_cells(info: dict) -> tuple[str, str]:
 
     return strength_badge, f"{' · '.join(s_parts)} | {' · '.join(r_parts)}"
 
-
 def compact_gate_badge(gate_reason: str, action_val: str, eligible_exec: bool) -> str:
-    if eligible_exec:
+    if eligible_exec and action_val in ("BUY", "SELL"):
         return "EXEC READY"
+    if action_val == "READY (NO SIDE)":
+        return "READY (NO SIDE)"
     if action_val.startswith("HOLD "):
         return "HOLD"
     gr = (gate_reason or "").strip().upper()
     if not gr:
         return action_val
     head = gr.split("|")[0].strip()
+    if head.startswith("EXEC_READY"):
+        return "READY (NO SIDE)"
     if head.startswith("TOO CLOSE"):
         return "TOO CLOSE"
     if head.startswith("WAIT_H1"):
@@ -475,22 +478,23 @@ def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
         elif "BEAR" in bias_txt or "DOWNTREND" in bias_txt or "BEAR" in bos_txt:
             hinted_side = "SELL"
 
+    has_bridge_ready = bool(info.get("execution_eligible", False)) or gate_reason == "EXEC_READY"
+
     if raw_action in ("BUY", "SELL", "HOLD BUY", "HOLD SELL"):
         action_val = raw_action
     elif gate_reason == "EXEC_READY" and hinted_side in ("BUY", "SELL"):
         action_val = hinted_side
     elif gate_reason.startswith("HOLD") and hinted_side in ("BUY", "SELL"):
         action_val = f"HOLD {hinted_side}"
+    elif has_bridge_ready:
+        action_val = "READY (NO SIDE)"
     else:
         action_val = raw_action
 
-    eligible_exec = (
-        bool(info.get("execution_eligible", False)) or gate_reason == "EXEC_READY"
-    ) and action_val in ("BUY", "SELL")
+    eligible_exec = has_bridge_ready and action_val in ("BUY", "SELL")
 
     gate_badge = compact_gate_badge(gate_reason, action_val, eligible_exec)
     return action_val, gate_badge, eligible_exec
-
 
 def extract_row_date_str(row: dict) -> str:
     for key in ("time", "timestamp", "date", "close_time", "open_time", "Time"):
