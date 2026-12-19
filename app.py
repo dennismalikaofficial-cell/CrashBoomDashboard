@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 import json
 import os
@@ -173,6 +173,105 @@ FALLBACK_WEEKLY_SCHEDULE = {
     "Saturday": ["Boom 900 Index", "Crash 900 Index", "USDJPY", "USDCHF", "GOLD"],
     "Sunday": ["Boom 600 Index", "Crash 600 Index", "EURUSD", "GBPUSD", "GOLD"],
 }
+
+
+def get_market_status(now_utc: datetime | None = None) -> dict:
+    now = now_utc or datetime.now(timezone.utc)
+    weekday = now.weekday()  # Mon=0 .. Sat=5, Sun=6
+    forex_closed = (
+        weekday == 5
+        or (weekday == 4 and now.hour >= 22)
+        or (weekday == 6 and now.hour < 22)
+    )
+    return {
+        "forex_closed": forex_closed,
+        "badge_text": "Weekend Synthetic Active" if forex_closed else "FX & Synthetics Open",
+        "forex_label": (
+            "Major Forex & GOLD (H1) — Weekend Closed"
+            if forex_closed
+            else "Major Forex & GOLD (H1)"
+        ),
+    }
+
+
+def _safe_float(val: object) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(str(val).strip())
+        return num if num == num and abs(num) != float("inf") else None
+    except Exception:
+        return None
+
+
+def normalize_confidence_str(raw_conf: object, fallback_score: int = 0) -> str:
+    if isinstance(raw_conf, str) and "/" in raw_conf:
+        left, right = raw_conf.split("/", 1)
+        num = _safe_float(re.sub(r"[^0-9.\-]", "", left))
+        den = _safe_float(re.sub(r"[^0-9.\-]", "", right))
+        if num is not None and den is not None and den > 0:
+            clamped_num = max(0.0, min(num, den))
+            return f"{int(round(clamped_num))}/{int(round(den))}"
+    num_only = _safe_float(raw_conf)
+    if num_only is not None:
+        cap = max(100.0, float(fallback_score or 0))
+        return f"{int(round(max(0.0, min(num_only, cap))))}/{int(round(cap))}"
+    return "-"
+
+
+def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
+    entry = _safe_float(info.get("action_price", info.get("rec_entry")))
+    sl = _safe_float(info.get("rec_sl_price"))
+    tp1 = _safe_float(info.get("rec_tp1_price"))
+    candle = str(info.get("candle_pattern") or "").upper()
+    bos = str(info.get("bos") or "NONE").upper()
+
+    sr = info.get("sr_levels") or {}
+    comb = sr.get("combined") or {}
+    sups = comb.get("support") or []
+    ress = comb.get("resistance") or []
+    r1 = _safe_float(ress[0].get("price")) if ress and isinstance(ress[0], dict) else None
+    s1 = _safe_float(sups[0].get("price")) if sups and isinstance(sups[0], dict) else None
+
+    if entry is None or sl is None or tp1 is None:
+        return "MISSING_PX", "Incomplete entry/SL/TP1"
+
+    risk = abs(entry - sl)
+    reward = abs(tp1 - entry)
+    if risk <= 0 or reward <= 0:
+        return "INVALID_PX", "Zero risk or reward distance"
+
+    if action_val in ("BUY", "HOLD BUY") and not (sl < entry < tp1):
+        return "INVALID_PX", "BUY levels inverted vs SL/TP1"
+    if action_val in ("SELL", "HOLD SELL") and not (tp1 < entry < sl):
+        return "INVALID_PX", "SELL levels inverted vs SL/TP1"
+
+    has_pa_confirm = (
+        bos in ("BULL BOS", "BEAR BOS", "BULLISH BOS", "BEARISH BOS")
+        or any(k in candle for k in ("ENGULF", "MARUBOZU", "PIN", "HAMMER", "SHOOTING", "INSIDE"))
+    )
+
+    room_ok = True
+    room_note = "Clear room"
+    if action_val in ("BUY", "HOLD BUY") and r1 is not None and r1 > entry:
+        room_to_r1 = r1 - entry
+        if room_to_r1 < risk * 0.85:
+            room_ok = False
+            room_note = f"R1 only {room_to_r1:.4g} ahead (<0.85x SL)"
+    elif action_val in ("SELL", "HOLD SELL") and s1 is not None and s1 < entry:
+        room_to_s1 = entry - s1
+        if room_to_s1 < risk * 0.85:
+            room_ok = False
+            room_note = f"S1 only {room_to_s1:.4g} ahead (<0.85x SL)"
+
+    rr = reward / risk
+    if not room_ok:
+        return "TIGHT_SR", room_note
+    if not has_pa_confirm:
+        return "UNCONFIRMED", f"RR {rr:.2f} · awaiting BOS/candle trigger"
+    if rr >= 1.5:
+        return "PRIME", f"RR {rr:.2f} · confirmed PA & S/R room"
+    return "CLEAR", f"RR {rr:.2f} · {room_note}"
 
 
 def default_server_for(broker: str, acc_type: str) -> str:
@@ -552,6 +651,7 @@ def parse_emails(raw_text: str) -> list[str]:
 def build_default_alert_message(symbol: str, info: dict, include_cta: bool = True, balance_usd: float = 0.0) -> str:
     action, _, _ = resolve_signal_state(info or {})
     _, stars_lbl = format_star_rating(info)
+    entry_q, entry_note = evaluate_price_action_entry(info or {}, action)
     entry_px = info.get("action_price", info.get("rec_entry", "-"))
     sl_px = info.get("rec_sl_price", "-")
     sl_pips = info.get("sl_pips", 0)
@@ -568,13 +668,13 @@ def build_default_alert_message(symbol: str, info: dict, include_cta: bool = Tru
     _, sr_line = format_sr_table_cells(info or {})
     rec_lot, _ = recommend_lot_size(balance_usd, symbol, info)
     msg = (
-        f"⚡ {symbol} | {action} {stars_lbl}\n"
+        f"⚡ {symbol} | {action} {stars_lbl} [{entry_q}]\n"
         f"Entry: {entry_px} | Rec Lot: {rec_lot}\n"
         f"SL: {sl_px} (-{sl_pips} pips)\n"
         f"TP1: {tp1_px} (+{tp1_pips} pips)\n"
         f"TP2: {tp2_px} (+{tp2_pips} pips)\n"
         f"TP3: {tp3_px} (+{tp3_pips} pips)\n"
-        f"PA: {candle_txt} | Swings H/L: {sw_h}/{sw_l} ({bos_txt})\n"
+        f"PA: {candle_txt} | Swings H/L: {sw_h}/{sw_l} ({bos_txt}) | {entry_note}\n"
         f"S/R: {sr_line}"
     )
     if include_cta:
@@ -1263,6 +1363,9 @@ def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret:
         action, _, eligible_exec = resolve_signal_state(info)
         if action not in ("BUY", "SELL") or not eligible_exec:
             continue
+        entry_q, _ = evaluate_price_action_entry(info, action)
+        if entry_q in ("INVALID_PX", "MISSING_PX"):
+            continue
 
         entry_px = info.get("action_price", info.get("rec_entry", ""))
         sl_px = info.get("rec_sl_price", "")
@@ -1326,6 +1429,7 @@ def render_alert_feedback(res_json: dict | None):
 def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.0):
     action, _, _ = resolve_signal_state(info or {})
     _, stars_lbl = format_star_rating(info)
+    entry_q, entry_note = evaluate_price_action_entry(info or {}, action)
     entry_px = info.get("action_price", info.get("rec_entry", "-"))
     sl_px = info.get("rec_sl_price", "-")
     sl_pips = info.get("sl_pips", 0)
@@ -1346,15 +1450,15 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
     tp_usd = info.get("rec_tp_usd", 0.0)
 
     st.markdown(
-        f"#### 📏 Pips Breakdown & Price Action — {symbol} ({action} · {stars_lbl}) · **Rec Lot: `{rec_lot}`** ({tier_lbl}) · **{sr_badge}**"
+        f"#### 📏 Pips Breakdown & Price Action — {symbol} ({action} · {stars_lbl} · `{entry_q}`) · **Rec Lot: `{rec_lot}`** ({tier_lbl}) · **{sr_badge}**"
     )
     st.caption(
-        f"Candle/Shape: **{candle_txt}** | Swings High/Low: **{sw_h} / {sw_l}** ({bos_txt}) | "
+        f"Entry Check: **{entry_note}** | Candle/Shape: **{candle_txt}** | Swings High/Low: **{sw_h} / {sw_l}** ({bos_txt}) | "
         f"Est Risk/Reward: **-${sl_usd:.2f} / +${tp_usd:.2f}** | Levels: {sr_detail}"
     )
     p1, p2, p3, p4, p5, p6 = st.columns(6)
     with p1:
-        st.metric("Entry", f"{entry_px}", delta="0.0 pips")
+        st.metric("Entry", f"{entry_px}", delta=entry_q)
     with p2:
         st.metric("SL", f"{sl_px}", delta=f"-{sl_pips} pips", delta_color="inverse")
     with p3:
@@ -1762,7 +1866,6 @@ def render_control_center(prefix: str):
         current_pick = int(st.session_state.get("cfg_pick_count", 2))
         if current_pick not in pick_options:
             current_pick = 2
-
         st.session_state["cfg_pick_count"] = st.radio(
             "Top B/C Pairs Count",
             options=pick_options,
@@ -1955,6 +2058,7 @@ def render_live_dashboard():
         if isinstance(w, dict) and w.get("message"):
             st.warning(w["message"])
 
+    market_status = get_market_status()
     active_broker_lbl = payload.get("active_broker") or st.session_state.get("login_broker", "DERIV")
     active_server_lbl = payload.get("active_server") or ""
     last_sync_lbl = st.session_state.get("last_sync_time") or "pending"
@@ -1962,7 +2066,7 @@ def render_live_dashboard():
     st.caption(
         f"Active Broker: **{active_broker_lbl}**"
         + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
-        + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}`"
+        + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}` · **{market_status['badge_text']}**"
     )
 
     top_c1, top_c2, top_c3 = st.columns([2.2, 2.0, 5.8])
@@ -1991,16 +2095,24 @@ def render_live_dashboard():
             st.markdown("### 🎛️ Control Center (Drawer)")
             render_control_center("top")
 
+    scope_options = ["All Markets", "Boom & Crash (M1)", market_status["forex_label"]]
+    cur_filter = st.session_state.get("telem_filter", "All Markets")
+    if cur_filter == "Major Forex & GOLD (H1)":
+        cur_filter = market_status["forex_label"]
+    if cur_filter not in scope_options:
+        cur_filter = "All Markets"
+
     f_col1, f_col2, f_col3, f_col4 = st.columns([2.2, 1.3, 1.3, 2.2])
     with f_col1:
-        st.session_state["telem_filter"] = st.radio(
+        picked_scope = st.radio(
             "Market Scope",
-            options=["All Markets", "Boom & Crash (M1)", "Major Forex & GOLD (H1)"],
-            index=["All Markets", "Boom & Crash (M1)", "Major Forex & GOLD (H1)"].index(
-                st.session_state.get("telem_filter", "All Markets")
-            ),
+            options=scope_options,
+            index=scope_options.index(cur_filter),
             horizontal=True,
             key="telem_scope_radio",
+        )
+        st.session_state["telem_filter"] = (
+            "Major Forex & GOLD (H1)" if picked_scope.startswith("Major Forex & GOLD") else picked_scope
         )
     with f_col2:
         st.session_state["telem_actionable_only"] = st.toggle(
@@ -2056,9 +2168,10 @@ def render_live_dashboard():
             bos_val = info.get("bos", "NONE")
             align_val = info.get("htf_align_status", "-")
             stars_num, stars_lbl = format_star_rating(info)
+            entry_q, _ = evaluate_price_action_entry(info, action_val)
             if search_q:
                 haystack = (
-                    f"{sym} {action_val} {gate_badge} {gate_reason} "
+                    f"{sym} {action_val} {gate_badge} {gate_reason} {entry_q} "
                     f"{stars_lbl} {candle_val} {bos_val} {align_val}"
                 ).lower()
                 if search_q not in haystack:
@@ -2066,15 +2179,17 @@ def render_live_dashboard():
 
             sr_badge, sr_line = format_sr_table_cells(info)
             rec_lot_val, _ = recommend_lot_size(balance_val, sym, info)
+            score_val = int(info.get("spike_score", 0) or 0)
             row = {
                 "_stars": stars_num,
                 "Priority": "⭐" if sym in active_set else "",
                 "Symbol": sym,
                 "Action": action_val,
                 "Gate": gate_badge,
+                "Entry Q": entry_q,
                 "Rating": stars_lbl,
                 "TF": info.get("entry_tf", "M1" if is_bc else "H1"),
-                "Score": int(info.get("spike_score", 0)),
+                "Score": score_val,
                 "Rec Lot": rec_lot_val,
                 "Entry": str(info.get("action_price", info.get("rec_entry", "-"))),
                 "SL": f"{info.get('rec_sl_price', '-')} (-{info.get('sl_pips', 0)}p)",
@@ -2090,7 +2205,7 @@ def render_live_dashboard():
                         "Alignment": align_val,
                         "S/R Strength": sr_badge,
                         "S/R Levels": sr_line,
-                        "Confidence": info.get("confidence", "-"),
+                        "Confidence": normalize_confidence_str(info.get("confidence", "-"), fallback_score=score_val),
                     }
                 )
             rows.append(row)
@@ -2108,16 +2223,20 @@ def render_live_dashboard():
             df_telem["_act_rank"] = df_telem["Action"].map(_act_rank)
             df_telem = (
                 df_telem.sort_values(
-                    by=["_stars", "_act_rank", "Score"],
-                    ascending=[False, True, False],
+                    by=["_stars", "_act_rank", "Score", "Symbol"],
+                    ascending=[False, True, False, True],
+                    kind="mergesort",
                 )
                 .drop(columns=["_stars", "_act_rank"])
+                .reset_index(drop=True)
             )
+
             col_cfg = {
                 "Priority": st.column_config.TextColumn("⭐", width="small"),
                 "Symbol": st.column_config.TextColumn("Symbol", width="medium"),
                 "Action": st.column_config.TextColumn("Action", width="small"),
                 "Gate": st.column_config.TextColumn("Gate", width="medium"),
+                "Entry Q": st.column_config.TextColumn("Entry Q", width="small"),
                 "Rating": st.column_config.TextColumn("Rating", width="small"),
                 "TF": st.column_config.TextColumn("TF", width="small"),
                 "Score": st.column_config.NumberColumn("Score", width="small"),
