@@ -659,6 +659,7 @@ for k, v in {
     "telem_scope_user_set": False,
     "telem_actionable_only": False,
     "telem_full_cols": False,
+    "telem_freeze_table": False,
     "telem_search": "",
 }.items():
     if k not in st.session_state:
@@ -2094,14 +2095,16 @@ def render_live_dashboard():
     bridge_secret = st.session_state["cfg_bridge_secret"]
     req_timeout = int(st.session_state["cfg_req_timeout"])
 
+    freeze_table = bool(st.session_state.get("telem_freeze_table", False))
     try:
-        fetch_status(
-            bridge_url,
-            bridge_secret,
-            st.session_state["cfg_symbols"],
-            st.session_state["cfg_use_schedule"],
-            req_timeout,
-        )
+        if not (freeze_table and st.session_state.get("last_payload") is not None):
+            fetch_status(
+                bridge_url,
+                bridge_secret,
+                st.session_state["cfg_symbols"],
+                st.session_state["cfg_use_schedule"],
+                req_timeout,
+            )
     except Exception as exc:
         if st.session_state.get("last_payload") is None:
             st.error(f"Bridge connection waiting: {exc}")
@@ -2128,9 +2131,10 @@ def render_live_dashboard():
         f"Active Broker: **{active_broker_lbl}**"
         + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
         + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}` · **{market_status['badge_text']}**"
+        + (" · **Table Frozen**" if freeze_table else "")
     )
 
-    top_c1, top_c2, top_c3 = st.columns([2.2, 2.0, 5.8])
+    top_c1, top_c2, top_c3, top_c4 = st.columns([2.1, 1.8, 1.7, 4.4])
     with top_c1:
         if st.button("🎛️ Control Center Drawer", width="stretch", key="top_drawer_btn"):
             st.session_state["show_top_controls"] = not st.session_state.get("show_top_controls", False)
@@ -2149,24 +2153,35 @@ def render_live_dashboard():
             except Exception as exc:
                 st.error(f"Sync failed: {exc}")
     with top_c3:
-        st.caption("Tip: If the left sidebar stays hidden in app mode, open the drawer here or press Ctrl+Shift+R.")
+        st.session_state["telem_freeze_table"] = st.toggle(
+            "📌 Freeze Table",
+            value=freeze_table,
+            key="telem_freeze_toggle",
+        )
+    with top_c4:
+        st.caption("Tip: Pin Freeze Table while scrolling right across S/R & HTF columns.")
 
     if st.session_state.get("show_top_controls"):
         with st.container(border=True):
             st.markdown("### 🎛️ Control Center (Drawer)")
             render_control_center("top")
 
-    weekend_scope = "Weekend Active (Boom/Crash/Vol)"
-    scope_options = ["All Markets", weekend_scope, "Boom & Crash (M1)", market_status["forex_label"]]
+    weekend_scope = "Weekend Active"
+    bc_scope = "Boom & Crash"
+    scope_options = ["All Markets", weekend_scope, bc_scope, market_status["forex_label"]]
     if market_status["forex_closed"] and not st.session_state.get("telem_scope_user_set"):
         st.session_state["telem_filter"] = weekend_scope
     cur_filter = st.session_state.get("telem_filter", "All Markets")
-    if cur_filter == "Major Forex & GOLD (H1)":
+    if cur_filter == "Weekend Active (Boom/Crash/Vol)":
+        cur_filter = weekend_scope
+    elif cur_filter == "Boom & Crash (M1)":
+        cur_filter = bc_scope
+    elif cur_filter == "Major Forex & GOLD (H1)":
         cur_filter = market_status["forex_label"]
     if cur_filter not in scope_options:
         cur_filter = "All Markets"
 
-    f_col1, f_col2, f_col3, f_col4 = st.columns([2.8, 1.2, 1.2, 1.8])
+    f_col1, f_col2, f_col3, f_col4 = st.columns([3.4, 1.35, 1.15, 1.8])
     with f_col1:
         picked_scope = st.radio(
             "Market Scope",
@@ -2182,7 +2197,7 @@ def render_live_dashboard():
         )
     with f_col2:
         st.session_state["telem_actionable_only"] = st.toggle(
-            "⚡ Actionable / HOLD Only",
+            "⚡ Actionable / HOLD",
             value=bool(st.session_state.get("telem_actionable_only", False)),
             key="telem_act_toggle",
         )
@@ -2196,7 +2211,7 @@ def render_live_dashboard():
         st.session_state["telem_search"] = st.text_input(
             "Search Telemetry",
             value=st.session_state.get("telem_search", ""),
-            placeholder="Filter by symbol, Engulfing, BOS, Marubozu...",
+            placeholder="Filter by symbol, Step, Volatility, BOS...",
             key="telem_search_box",
         )
 
@@ -2210,17 +2225,18 @@ def render_live_dashboard():
         search_q = (st.session_state.get("telem_search") or "").strip().lower()
         actionable_only = bool(st.session_state.get("telem_actionable_only", False))
         show_full_cols = bool(st.session_state.get("telem_full_cols", False))
+        active_filter = st.session_state["telem_filter"]
 
         for sym, info in telem.items():
             if not isinstance(info, dict):
                 continue
             is_bc = is_boom_crash_symbol(sym, info)
             is_synth = is_weekend_synthetic_symbol(sym, info)
-            if st.session_state["telem_filter"] == weekend_scope and not is_synth:
+            if active_filter == weekend_scope and not is_synth:
                 continue
-            if st.session_state["telem_filter"] == "Boom & Crash (M1)" and not is_bc:
+            if active_filter == bc_scope and not is_bc:
                 continue
-            if st.session_state["telem_filter"] == "Major Forex & GOLD (H1)" and is_synth:
+            if active_filter == "Major Forex & GOLD (H1)" and is_synth:
                 continue
 
             action_val, gate_badge, eligible_exec = resolve_signal_state(info)
@@ -2330,6 +2346,7 @@ def render_live_dashboard():
                 )
             render_safe_dataframe(
                 df_telem,
+                key="live_telemetry_table",
                 width="stretch",
                 hide_index=True,
                 column_config=col_cfg,
