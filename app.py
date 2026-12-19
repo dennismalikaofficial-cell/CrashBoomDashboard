@@ -332,6 +332,20 @@ def is_boom_crash_symbol(symbol: str, info: dict | None = None) -> bool:
     )
 
 
+def is_weekend_synthetic_symbol(symbol: str, info: dict | None = None) -> bool:
+    s_up = str(symbol or "").strip().upper()
+    asset_up = str((info or {}).get("asset_class") or "").upper()
+    return (
+        is_boom_crash_symbol(symbol, info)
+        or "VOLATILITY" in s_up
+        or "VOLATILITY" in asset_up
+        or "STEP" in s_up
+        or "RANGE BREAK" in s_up
+        or "JUMP" in s_up
+        or "SYNTH" in asset_up
+    )
+
+
 def clean_bc_list(syms) -> list[str]:
     if not syms:
         return ["Boom 1000 Index", "Crash 1000 Index"]
@@ -437,6 +451,7 @@ def format_sr_table_cells(info: dict) -> tuple[str, str]:
 
     return strength_badge, f"{' · '.join(s_parts)} | {' · '.join(r_parts)}"
 
+
 def compact_gate_badge(gate_reason: str, action_val: str, eligible_exec: bool) -> str:
     if eligible_exec and action_val in ("BUY", "SELL"):
         return "EXEC READY"
@@ -495,6 +510,7 @@ def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
 
     gate_badge = compact_gate_badge(gate_reason, action_val, eligible_exec)
     return action_val, gate_badge, eligible_exec
+
 
 def extract_row_date_str(row: dict) -> str:
     for key in ("time", "timestamp", "date", "close_time", "open_time", "Time"):
@@ -640,6 +656,7 @@ for k, v in {
     "cfg_symbols": ["Boom 1000 Index", "Crash 1000 Index"],
     "today_ledger_only": False,
     "telem_filter": "All Markets",
+    "telem_scope_user_set": False,
     "telem_actionable_only": False,
     "telem_full_cols": False,
     "telem_search": "",
@@ -2139,14 +2156,17 @@ def render_live_dashboard():
             st.markdown("### 🎛️ Control Center (Drawer)")
             render_control_center("top")
 
-    scope_options = ["All Markets", "Boom & Crash (M1)", market_status["forex_label"]]
+    weekend_scope = "Weekend Active (Boom/Crash/Vol)"
+    scope_options = ["All Markets", weekend_scope, "Boom & Crash (M1)", market_status["forex_label"]]
+    if market_status["forex_closed"] and not st.session_state.get("telem_scope_user_set"):
+        st.session_state["telem_filter"] = weekend_scope
     cur_filter = st.session_state.get("telem_filter", "All Markets")
     if cur_filter == "Major Forex & GOLD (H1)":
         cur_filter = market_status["forex_label"]
     if cur_filter not in scope_options:
         cur_filter = "All Markets"
 
-    f_col1, f_col2, f_col3, f_col4 = st.columns([2.2, 1.3, 1.3, 2.2])
+    f_col1, f_col2, f_col3, f_col4 = st.columns([2.8, 1.2, 1.2, 1.8])
     with f_col1:
         picked_scope = st.radio(
             "Market Scope",
@@ -2155,6 +2175,8 @@ def render_live_dashboard():
             horizontal=True,
             key="telem_scope_radio",
         )
+        if picked_scope != cur_filter:
+            st.session_state["telem_scope_user_set"] = True
         st.session_state["telem_filter"] = (
             "Major Forex & GOLD (H1)" if picked_scope.startswith("Major Forex & GOLD") else picked_scope
         )
@@ -2193,9 +2215,12 @@ def render_live_dashboard():
             if not isinstance(info, dict):
                 continue
             is_bc = is_boom_crash_symbol(sym, info)
+            is_synth = is_weekend_synthetic_symbol(sym, info)
+            if st.session_state["telem_filter"] == weekend_scope and not is_synth:
+                continue
             if st.session_state["telem_filter"] == "Boom & Crash (M1)" and not is_bc:
                 continue
-            if st.session_state["telem_filter"] == "Major Forex & GOLD (H1)" and is_bc:
+            if st.session_state["telem_filter"] == "Major Forex & GOLD (H1)" and is_synth:
                 continue
 
             action_val, gate_badge, eligible_exec = resolve_signal_state(info)
@@ -2205,6 +2230,7 @@ def render_live_dashboard():
                 eligible_exec
                 or action_val in ACTIONABLE_OR_HOLD
                 or action_val.startswith("HOLD ")
+                or action_val == "READY (NO SIDE)"
             ):
                 continue
 
@@ -2260,7 +2286,7 @@ def render_live_dashboard():
             def _act_rank(a: str) -> int:
                 if a in ("BUY", "SELL"):
                     return 0
-                if a.startswith("HOLD "):
+                if a.startswith("HOLD ") or a == "READY (NO SIDE)":
                     return 1
                 return 2
 
@@ -2278,7 +2304,7 @@ def render_live_dashboard():
             col_cfg = {
                 "Priority": st.column_config.TextColumn("⭐", width="small"),
                 "Symbol": st.column_config.TextColumn("Symbol", width="medium"),
-                "Action": st.column_config.TextColumn("Action", width="small"),
+                "Action": st.column_config.TextColumn("Action", width="medium"),
                 "Gate": st.column_config.TextColumn("Gate", width="medium"),
                 "Entry Q": st.column_config.TextColumn("Entry Q", width="small"),
                 "Rating": st.column_config.TextColumn("Rating", width="small"),
