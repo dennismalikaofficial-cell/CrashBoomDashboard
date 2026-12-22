@@ -265,6 +265,7 @@ def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
     tp1 = _safe_float(info.get("rec_tp1_price"))
     candle = str(info.get("candle_pattern") or "").upper()
     bos = str(info.get("bos") or "NONE").upper()
+    pa_check = str(info.get("pa_check") or "").strip()
 
     sr = info.get("sr_levels") or {}
     comb = sr.get("combined") or {}
@@ -290,6 +291,7 @@ def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
         bos in ("BULL BOS", "BEAR BOS", "BULLISH BOS", "BEARISH BOS")
         or any(k in candle for k in ("ENGULF", "MARUBOZU", "PIN", "HAMMER", "SHOOTING", "INSIDE"))
     )
+    has_bounce_or_retest = any(tok in pa_check.upper() for tok in ("BOUNCE", "REJECT", "RETEST"))
 
     room_ok = True
     room_note = "Clear room"
@@ -305,13 +307,16 @@ def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
             room_note = f"S1 only {room_to_s1:.4g} ahead (<0.85x SL)"
 
     rr = reward / risk
+    pa_suffix = f" · {pa_check}" if pa_check else ""
     if not room_ok:
-        return "TIGHT_SR", room_note
+        return "TIGHT_SR", f"{room_note}{pa_suffix}"
     if not has_pa_confirm:
-        return "UNCONFIRMED", f"RR {rr:.2f} · awaiting BOS/candle trigger"
+        return "UNCONFIRMED", f"RR {rr:.2f} · awaiting BOS/candle trigger{pa_suffix}"
+    if rr >= 1.5 and has_bounce_or_retest:
+        return "PRIME", f"RR {rr:.2f} · confirmed PA, S/R reaction & room{pa_suffix}"
     if rr >= 1.5:
-        return "PRIME", f"RR {rr:.2f} · confirmed PA & S/R room"
-    return "CLEAR", f"RR {rr:.2f} · {room_note}"
+        return "CLEAR", f"RR {rr:.2f} · confirmed PA & room{pa_suffix}"
+    return "CLEAR", f"RR {rr:.2f} · {room_note}{pa_suffix}"
 
 
 def default_server_for(broker: str, acc_type: str) -> str:
@@ -507,7 +512,6 @@ def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
         action_val = raw_action
 
     eligible_exec = has_bridge_ready and action_val in ("BUY", "SELL")
-
     gate_badge = compact_gate_badge(gate_reason, action_val, eligible_exec)
     return action_val, gate_badge, eligible_exec
 
@@ -533,10 +537,11 @@ def extract_row_date_str(row: dict) -> str:
 for k, v in {
     "cfg_bridge_url": BRIDGE_URL_DEFAULT,
     "cfg_bridge_secret": BRIDGE_SECRET_DEFAULT,
-    "cfg_req_timeout": 5,
+    "cfg_req_timeout": 8,
     "show_top_controls": False,
     "last_payload": None,
     "last_sync_time": None,
+    "last_sync_ts": 0.0,
     "last_alert_response": None,
     "last_sms_test": None,
     "sms_live_verified": False,
@@ -851,26 +856,30 @@ def fetch_status(
     force_hydrate: bool = False,
 ):
     base_url = bridge_url.rstrip("/")
+    req_timeout = max(int(timeout or 8), 8)
     try:
-        r = requests.get(f"{base_url}/state", timeout=timeout)
+        r = requests.get(f"{base_url}/state", timeout=req_timeout)
         r.raise_for_status()
         payload = normalize_state_payload(r.json())
     except Exception:
+        fallback_syms = list(dict.fromkeys(clean_bc_list(symbols) + MAJOR_FOREX_PAIRS))
         r = requests.get(
             f"{base_url}/status",
             params={
                 "secret": bridge_secret,
-                "symbols": ",".join(clean_bc_list(symbols)),
+                "symbols": ",".join(fallback_syms),
                 "timeframe": "M1",
                 "use_daily_schedule": use_sched,
             },
-            timeout=timeout,
+            timeout=req_timeout,
         )
         r.raise_for_status()
         payload = normalize_state_payload(r.json())
     st.session_state["last_payload"] = payload
     if payload.get("status") == "connected":
-        st.session_state["last_sync_time"] = datetime.now().strftime("%H:%M:%S")
+        now_dt = datetime.now()
+        st.session_state["last_sync_time"] = now_dt.strftime("%H:%M:%S")
+        st.session_state["last_sync_ts"] = now_dt.timestamp()
     hydrate_from_payload(payload, force=force_hydrate)
     return payload
 
@@ -1426,9 +1435,8 @@ def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret:
         if action not in ("BUY", "SELL") or not eligible_exec:
             continue
         entry_q, _ = evaluate_price_action_entry(info, action)
-        if entry_q in ("INVALID_PX", "MISSING_PX"):
+        if entry_q not in ("PRIME", "CLEAR"):
             continue
-
         entry_px = info.get("action_price", info.get("rec_entry", ""))
         sl_px = info.get("rec_sl_price", "")
         tp1_px = info.get("rec_tp1_price", "")
@@ -2126,11 +2134,14 @@ def render_live_dashboard():
     active_broker_lbl = payload.get("active_broker") or st.session_state.get("login_broker", "DERIV")
     active_server_lbl = payload.get("active_server") or ""
     last_sync_lbl = st.session_state.get("last_sync_time") or "pending"
+    sync_ts = float(st.session_state.get("last_sync_ts") or 0.0)
+    sync_age_txt = f" ({max(0, int(datetime.now().timestamp() - sync_ts))}s ago)" if sync_ts > 0 else ""
+
     st.markdown("## ⚡ Live Market Telemetry & Action Signals")
     st.caption(
         f"Active Broker: **{active_broker_lbl}**"
         + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
-        + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}` · **{market_status['badge_text']}**"
+        + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}`{sync_age_txt} · **{market_status['badge_text']}**"
         + (" · **Table Frozen**" if freeze_table else "")
     )
 
@@ -2254,10 +2265,10 @@ def render_live_dashboard():
             bos_val = info.get("bos", "NONE")
             align_val = info.get("htf_align_status", "-")
             stars_num, stars_lbl = format_star_rating(info)
-            entry_q, _ = evaluate_price_action_entry(info, action_val)
+            entry_q, entry_note = evaluate_price_action_entry(info, action_val)
             if search_q:
                 haystack = (
-                    f"{sym} {action_val} {gate_badge} {gate_reason} {entry_q} "
+                    f"{sym} {action_val} {gate_badge} {gate_reason} {entry_q} {entry_note} "
                     f"{stars_lbl} {candle_val} {bos_val} {align_val}"
                 ).lower()
                 if search_q not in haystack:
@@ -2774,7 +2785,7 @@ def render_live_dashboard():
                 else:
                     st.caption("No closed trades recorded for today.")
             else:
-                st.caption("No closed trades recorded yet.")
+                st.caption("No closed trades in journal yet.")
     st.markdown("</div>", unsafe_allow_html=True)
 
 
