@@ -203,6 +203,7 @@ ALL_ALERT_SYMBOLS = ALL_BOOM_CRASH + MAJOR_FOREX_PAIRS
 CURRENCIES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD", "XAU", "GOLD"]
 ALERT_CHANNELS = ["ALL_IN_ONE", "WHATSAPP_ONLY", "SMS_ONLY", "TELEGRAM", "EMAIL", "TIKTOK"]
 ACTIONABLE_OR_HOLD = {"BUY", "SELL", "HOLD BUY", "HOLD SELL"}
+BLOCKED_ENTRY_QUALITIES = {"MISSING_PX", "INVALID_PX", "HIGH_SPREAD", "COUNTER_BOS", "TIGHT_SR"}
 
 FALLBACK_WEEKLY_SCHEDULE = {
     "Monday": ["Boom 1000 Index", "Crash 1000 Index", "EURUSD", "GBPUSD", "GOLD"],
@@ -260,20 +261,16 @@ def normalize_confidence_str(raw_conf: object, fallback_score: int = 0) -> str:
 
 
 def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
+    info = info or {}
+    action = str(action_val or "").upper().strip()
+    is_buy = action in ("BUY", "HOLD BUY")
+    is_sell = action in ("SELL", "HOLD SELL")
+    if not (is_buy or is_sell):
+        return "NO_SIDE", "No directional bias"
+
     entry = _safe_float(info.get("action_price", info.get("rec_entry")))
     sl = _safe_float(info.get("rec_sl_price"))
     tp1 = _safe_float(info.get("rec_tp1_price"))
-    candle = str(info.get("candle_pattern") or "").upper()
-    bos = str(info.get("bos") or "NONE").upper()
-    pa_check = str(info.get("pa_check") or "").strip()
-
-    sr = info.get("sr_levels") or {}
-    comb = sr.get("combined") or {}
-    sups = comb.get("support") or []
-    ress = comb.get("resistance") or []
-    r1 = _safe_float(ress[0].get("price")) if ress and isinstance(ress[0], dict) else None
-    s1 = _safe_float(sups[0].get("price")) if sups and isinstance(sups[0], dict) else None
-
     if entry is None or sl is None or tp1 is None:
         return "MISSING_PX", "Incomplete entry/SL/TP1"
 
@@ -282,41 +279,84 @@ def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
     if risk <= 0 or reward <= 0:
         return "INVALID_PX", "Zero risk or reward distance"
 
-    if action_val in ("BUY", "HOLD BUY") and not (sl < entry < tp1):
+    if is_buy and not (sl < entry < tp1):
         return "INVALID_PX", "BUY levels inverted vs SL/TP1"
-    if action_val in ("SELL", "HOLD SELL") and not (tp1 < entry < sl):
+    if is_sell and not (tp1 < entry < sl):
         return "INVALID_PX", "SELL levels inverted vs SL/TP1"
 
-    has_pa_confirm = (
-        bos in ("BULL BOS", "BEAR BOS", "BULLISH BOS", "BEARISH BOS")
-        or any(k in candle for k in ("ENGULF", "MARUBOZU", "PIN", "HAMMER", "SHOOTING", "INSIDE"))
+    # Layer 4a: Spread / execution friction guard
+    spread = _safe_float(info.get("spread_price", info.get("spread")))
+    if spread is not None and spread > risk * 0.25:
+        return "HIGH_SPREAD", f"Spread {spread:.4g} > 25% of SL risk"
+
+    # Layer 1: Directional structure & BOS alignment
+    bos = str(info.get("bos") or "NONE").upper()
+    pa_check_raw = str(info.get("pa_check") or "").strip()
+    pa_check = pa_check_raw.upper()
+    aligned_bos = (
+        (is_buy and "BULL BOS" in bos and "BEAR" not in bos)
+        or (is_sell and "BEAR BOS" in bos and "BULL" not in bos)
     )
-    has_bounce_or_retest = any(tok in pa_check.upper() for tok in ("BOUNCE", "REJECT", "RETEST"))
+    opposed_bos = (
+        (is_buy and "BEAR BOS" in bos)
+        or (is_sell and "BULL BOS" in bos)
+    )
+    if opposed_bos and "SWEEP" not in pa_check:
+        return "COUNTER_BOS", f"Opposing structure ({bos})"
+
+    # Layer 2: POI / S&R room & strength check
+    sr = info.get("sr_levels") or {}
+    comb = sr.get("combined") or {}
+    sups = [s for s in (comb.get("support") or []) if isinstance(s, dict)]
+    ress = [r for r in (comb.get("resistance") or []) if isinstance(r, dict)]
+
+    obstacle_price = None
+    obstacle_strength = ""
+    if is_buy and ress:
+        obstacle_price = _safe_float(ress[0].get("price"))
+        obstacle_strength = str(ress[0].get("strength") or "").upper()
+    elif is_sell and sups:
+        obstacle_price = _safe_float(sups[0].get("price"))
+        obstacle_strength = str(sups[0].get("strength") or "").upper()
 
     room_ok = True
     room_note = "Clear room"
-    if action_val in ("BUY", "HOLD BUY") and r1 is not None and r1 > entry:
-        room_to_r1 = r1 - entry
-        if room_to_r1 < risk * 0.85:
+    if obstacle_price is not None:
+        dist = (obstacle_price - entry) if is_buy else (entry - obstacle_price)
+        min_room = risk * (1.0 if obstacle_strength in ("STRONG", "MAJOR", "HIGH") else 0.85)
+        if 0 < dist < min_room:
             room_ok = False
-            room_note = f"R1 only {room_to_r1:.4g} ahead (<0.85x SL)"
-    elif action_val in ("SELL", "HOLD SELL") and s1 is not None and s1 < entry:
-        room_to_s1 = entry - s1
-        if room_to_s1 < risk * 0.85:
-            room_ok = False
-            room_note = f"S1 only {room_to_s1:.4g} ahead (<0.85x SL)"
+            room_note = f"Obstacle {dist:.4g} ahead (<{min_room/risk:.2f}x SL)"
+
+    # Layer 3: Directional candle / trigger & POI reaction
+    candle = str(info.get("candle_pattern") or "").upper()
+    buy_candle_ok = (
+        any(k in candle for k in ("BULL", "HAMMER", "PIN", "MORNING", "INSIDE"))
+        and "BEAR" not in candle
+    )
+    sell_candle_ok = (
+        any(k in candle for k in ("BEAR", "SHOOTING", "HANGING", "EVENING", "INSIDE"))
+        and "BULL" not in candle
+    )
+    candle_ok = buy_candle_ok if is_buy else sell_candle_ok
+    location_ok = any(
+        tok in pa_check for tok in ("BOUNCE", "REJECT", "RETEST", "SWEEP", "DEMAND", "SUPPLY")
+    )
 
     rr = reward / risk
-    pa_suffix = f" · {pa_check}" if pa_check else ""
+    pa_suffix = f" · {pa_check_raw}" if pa_check_raw else ""
+
     if not room_ok:
         return "TIGHT_SR", f"{room_note}{pa_suffix}"
-    if not has_pa_confirm:
-        return "UNCONFIRMED", f"RR {rr:.2f} · awaiting BOS/candle trigger{pa_suffix}"
-    if rr >= 1.5 and has_bounce_or_retest:
-        return "PRIME", f"RR {rr:.2f} · confirmed PA, S/R reaction & room{pa_suffix}"
-    if rr >= 1.5:
-        return "CLEAR", f"RR {rr:.2f} · confirmed PA & room{pa_suffix}"
-    return "CLEAR", f"RR {rr:.2f} · {room_note}{pa_suffix}"
+    if rr < 1.0:
+        return "LOW_RR", f"RR {rr:.2f} < 1.0{pa_suffix}"
+    if not (aligned_bos or candle_ok or location_ok):
+        return "UNCONFIRMED", f"RR {rr:.2f} · awaiting BOS/candle/POI{pa_suffix}"
+    if rr >= 1.5 and (aligned_bos or location_ok) and candle_ok:
+        return "PRIME", f"RR {rr:.2f} · aligned PA & POI{pa_suffix}"
+    if rr >= 1.25 and (aligned_bos or candle_ok or location_ok):
+        return "CLEAR", f"RR {rr:.2f} · confirmed setup{pa_suffix}"
+    return "WEAK_RR", f"RR {rr:.2f} · below 1.25 threshold{pa_suffix}"
 
 
 def default_server_for(broker: str, acc_type: str) -> str:
@@ -480,10 +520,9 @@ def compact_gate_badge(gate_reason: str, action_val: str, eligible_exec: bool) -
 
 
 def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
+    info = info or {}
     raw_action = str(info.get("action") or "WAIT").strip().upper()
     gate_reason = str(info.get("gate_reason") or "").strip().upper()
-    bias_txt = str(info.get("htf_trend_bias") or "").upper()
-    bos_txt = str(info.get("bos") or "").upper()
 
     hinted_side = ""
     for key in ("signal", "side", "direction", "pending_action", "hold_action", "recommended_action"):
@@ -491,12 +530,6 @@ def resolve_signal_state(info: dict) -> tuple[str, str, bool]:
         if val in ("BUY", "SELL", "HOLD BUY", "HOLD SELL"):
             hinted_side = val
             break
-
-    if not hinted_side:
-        if "BULL" in bias_txt or "UPTREND" in bias_txt or "BULL" in bos_txt:
-            hinted_side = "BUY"
-        elif "BEAR" in bias_txt or "DOWNTREND" in bias_txt or "BEAR" in bos_txt:
-            hinted_side = "SELL"
 
     has_bridge_ready = bool(info.get("execution_eligible", False)) or gate_reason == "EXEC_READY"
 
@@ -946,276 +979,88 @@ def push_mode_settings(
         return r.json()
 
 
-def send_make_webhook_alert(webhook_url: str, channel: str, target: str, symbol: str, text: str, timeout: int) -> tuple[bool, str]:
-    url = (webhook_url or "").strip()
-    if not url:
-        return False, "Missing Make webhook URL"
+def send_africastalking_sms_alert(phone: str, message: str) -> tuple[bool, str]:
+    recipients = parse_phone_numbers(phone)
+    if not recipients:
+        return False, "Invalid phone number"
     try:
-        wr = requests.post(
-            url,
+        res = send_signal_sms(
+            message=message,
+            recipients=recipients,
+            username=st.session_state.get("at_username"),
+            api_key=st.session_state.get("at_api_key"),
+            use_sandbox=bool(st.session_state.get("at_use_sandbox", True)),
+            sender_id=st.session_state.get("at_sender_id"),
+        )
+        return True, json.dumps(res)[:180]
+    except Exception as exc:
+        return False, str(exc)
+
+
+def send_make_webhook_alert(
+    webhook_url: str,
+    channel: str,
+    recipient: str,
+    symbol: str,
+    message: str,
+    timeout: int = 10,
+) -> tuple[bool, str]:
+    if not webhook_url:
+        return False, "Webhook URL missing"
+    try:
+        r = requests.post(
+            webhook_url,
             json={
-                "symbol": symbol,
                 "channel": channel,
-                "phone_number": target,
-                "recipient": target,
-                "message": text,
-                "timestamp": datetime.now().isoformat(),
+                "recipient": recipient,
+                "symbol": symbol,
+                "message": message,
+                "source": "Malika_PAA",
             },
             timeout=timeout,
         )
-        if 200 <= wr.status_code < 300:
-            return True, f"Sent via Make webhook ({wr.status_code})"
-        return False, f"Webhook status {wr.status_code}: {wr.text[:160]}"
+        return (200 <= r.status_code < 300), f"HTTP {r.status_code}"
     except Exception as exc:
-        return False, f"Webhook error: {exc}"
+        return False, str(exc)
 
 
-def send_telegram_alert(bot_token: str, chat_id: str, text: str, timeout: int) -> tuple[bool, str]:
-    token = (bot_token or "").strip()
-    cid = (chat_id or "").strip()
-    if not token or not cid:
-        return False, "Missing Telegram Bot Token or Chat ID"
+def send_telegram_alert(bot_token: str, chat_id: str, message: str, timeout: int = 10) -> tuple[bool, str]:
+    if not bot_token or not chat_id:
+        return False, "Telegram token/chat_id missing"
     try:
-        resp = requests.post(
-            f"https://api.telegram.org/bot{token}/sendMessage",
-            json={"chat_id": cid, "text": text},
+        r = requests.post(
+            f"https://api.telegram.org/bot{bot_token.strip()}/sendMessage",
+            json={"chat_id": chat_id.strip(), "text": message},
             timeout=timeout,
         )
-        data = resp.json() if resp.content else {}
-        if resp.status_code == 200 and data.get("ok"):
-            return True, f"Telegram sent to {cid}"
-        return False, f"Telegram error ({resp.status_code}): {data.get('description') or resp.text[:160]}"
+        return (200 <= r.status_code < 300), f"HTTP {r.status_code}"
     except Exception as exc:
-        return False, f"Telegram exception: {exc}"
+        return False, str(exc)
 
 
-def send_whatsapp_gateway_alert(
-    wa_url: str, wa_token: str, webhook_fallback_url: str, phone: str, symbol: str, text: str, timeout: int
-) -> tuple[bool, str]:
-    url = (wa_url or "").strip()
-    if url:
-        headers = {"Content-Type": "application/json"}
-        if (wa_token or "").strip():
-            headers["Authorization"] = f"Bearer {wa_token.strip()}"
-            headers["x-api-key"] = wa_token.strip()
-        try:
-            resp = requests.post(
-                url,
-                json={
-                    "channel": "WHATSAPP",
-                    "to": phone,
-                    "phone_number": phone,
-                    "symbol": symbol,
-                    "message": text,
-                    "timestamp": datetime.now().isoformat(),
-                },
-                headers=headers,
-                timeout=timeout,
-            )
-            if 200 <= resp.status_code < 300:
-                return True, f"WhatsApp gateway ({resp.status_code}) to {phone}"
-            return False, f"WhatsApp gateway status {resp.status_code}: {resp.text[:160]}"
-        except Exception as exc:
-            return False, f"WhatsApp gateway error: {exc}"
-    if (webhook_fallback_url or "").strip():
-        return send_make_webhook_alert(webhook_fallback_url, "WHATSAPP", phone, symbol, text, timeout)
-    return False, "Missing WhatsApp gateway or Make webhook URL"
-
-
-def send_africastalking_sms_alert(phone: str, text: str) -> tuple[bool, str]:
-    use_sandbox = bool(st.session_state.get("at_use_sandbox", True))
-    api_key = (st.session_state.get("at_api_key") or "").strip() or None
-    username = (st.session_state.get("at_username") or "").strip() or ("sandbox" if use_sandbox else None)
-    sender_id = (st.session_state.get("at_sender_id") or "").strip() or None
-
-    try:
-        res = send_signal_sms(
-            message=text,
-            recipients=[phone],
-            username=username,
-            api_key=api_key,
-            use_sandbox=use_sandbox,
-            sender_id=sender_id,
-        )
-        sms_data = (res or {}).get("SMSMessageData") or {}
-        recipients = sms_data.get("Recipients") or []
-        if not recipients:
-            msg_summary = sms_data.get("Message") or "No recipient status returned"
-            return False, f"AT {'Sandbox' if use_sandbox else 'Live'} no recipient detail: {msg_summary}"
-
-        first = recipients[0]
-        status_str = str(first.get("status", "Unknown")).strip()
-        status_lower = status_str.lower()
-        code_raw = first.get("statusCode", "")
-        msg_id = first.get("messageId", "")
-        cost = first.get("cost", "N/A")
-
-        try:
-            code_int = int(str(code_raw).strip())
-        except Exception:
-            code_int = None
-
-        is_accepted = status_lower in {"success", "queued"} and (code_int is None or code_int < 400)
-        detail = (
-            f"AT {'Sandbox' if use_sandbox else 'Live'} [{status_str}"
-            f"{f'/{code_int}' if code_int is not None else ''}] "
-            f"cost={cost} id={msg_id or 'none'}"
-        )
-        return is_accepted, detail
-    except Exception as exc:
-        return False, f"AT SMS error: {exc}"
-
-
-def send_sms_http_alert(
-    sms_url: str, method: str, api_key: str, sender_id: str, phone: str, symbol: str, text: str, timeout: int
-) -> tuple[bool, str]:
-    url = (sms_url or "").strip()
-    if not url:
-        return False, "Missing SMS HTTP Gateway URL"
-    headers = {"Content-Type": "application/json"}
-    if (api_key or "").strip():
-        headers["Authorization"] = f"Bearer {api_key.strip()}"
-        headers["x-api-key"] = api_key.strip()
-    payload = {
-        "channel": "SMS",
-        "to": phone,
-        "phone_number": phone,
-        "sender_id": sender_id or "MalikaEdge",
-        "symbol": symbol,
-        "message": text,
-        "timestamp": datetime.now().isoformat(),
-    }
-    try:
-        if (method or "POST").upper() == "GET":
-            resp = requests.get(url, params=payload, headers=headers, timeout=timeout)
-        else:
-            resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
-        if 200 <= resp.status_code < 300:
-            return True, f"SMS HTTP ({resp.status_code}) to {phone}"
-        return False, f"SMS HTTP status {resp.status_code}: {resp.text[:160]}"
-    except Exception as exc:
-        return False, f"SMS HTTP error: {exc}"
-
-
-def send_email_alert(
-    smtp_host: str,
-    smtp_port: int,
-    smtp_user: str,
-    smtp_pass: str,
-    smtp_from: str,
-    use_tls: bool,
-    to_email: str,
-    subject: str,
-    body_text: str,
-    timeout: int,
-) -> tuple[bool, str]:
-    host = (smtp_host or "").strip()
-    sender = (smtp_from or smtp_user or "").strip()
-    if not host or not sender or not to_email:
-        return False, "Missing SMTP host, sender, or recipient email"
+def send_email_alert(recipient: str, subject: str, message: str) -> tuple[bool, str]:
+    host = str(st.session_state.get("smtp_host") or "").strip()
+    port = int(st.session_state.get("smtp_port") or 587)
+    user = str(st.session_state.get("smtp_user") or "").strip()
+    pwd = str(st.session_state.get("smtp_pass") or "")
+    sender = str(st.session_state.get("smtp_from") or user).strip()
+    if not host or not sender:
+        return False, "SMTP host/sender not configured"
     try:
         msg = EmailMessage()
         msg["Subject"] = subject
         msg["From"] = sender
-        msg["To"] = to_email
-        msg.set_content(body_text)
-        with smtplib.SMTP(host, int(smtp_port), timeout=timeout) as server:
-            if use_tls:
-                server.starttls()
-            if (smtp_user or "").strip() and (smtp_pass or "").strip():
-                server.login(smtp_user.strip(), smtp_pass)
-            server.send_message(msg)
-        return True, f"Email sent to {to_email}"
+        msg["To"] = recipient
+        msg.set_content(message)
+        with smtplib.SMTP(host, port, timeout=12) as srv:
+            if st.session_state.get("smtp_use_tls", True):
+                srv.starttls()
+            if user:
+                srv.login(user, pwd)
+            srv.send_message(msg)
+        return True, "SMTP sent"
     except Exception as exc:
-        return False, f"SMTP error: {exc}"
-
-
-def send_tiktok_webhook_alert(
-    tiktok_url: str, tiktok_token: str, webhook_fallback_url: str, recipient_handle: str, symbol: str, text: str, timeout: int
-) -> tuple[bool, str]:
-    target_url = (tiktok_url or "").strip() or (webhook_fallback_url or "").strip()
-    if not target_url:
-        return False, "Missing TikTok endpoint/webhook URL"
-    headers = {"Content-Type": "application/json"}
-    if (tiktok_token or "").strip():
-        headers["Authorization"] = f"Bearer {tiktok_token.strip()}"
-    try:
-        resp = requests.post(
-            target_url,
-            json={
-                "platform": "tiktok",
-                "channel": "TIKTOK",
-                "recipient": recipient_handle or "default_audience",
-                "symbol": symbol,
-                "message": text,
-                "timestamp": datetime.now().isoformat(),
-            },
-            headers=headers,
-            timeout=timeout,
-        )
-        if 200 <= resp.status_code < 300:
-            mode_lbl = "TikTok endpoint" if (tiktok_url or "").strip() else "Make webhook (TikTok route)"
-            return True, f"Sent via {mode_lbl} ({resp.status_code})"
-        return False, f"TikTok route status {resp.status_code}: {resp.text[:160]}"
-    except Exception as exc:
-        return False, f"TikTok route error: {exc}"
-
-
-def notify_admin_needs_feed(customer: str, channel: str, customer_msg: str, bot_reply: str, timeout: int):
-    summary = (
-        f"🚨 MALIKA CHAT NEEDS YOUR FEED\n"
-        f"Customer: {customer} ({channel})\n"
-        f"They said: {customer_msg}\n"
-        f"Wait message sent: {bot_reply}\n"
-        f"Action: Open 'Communication & Malika Chat' in app.py and feed your reply."
-    )
-    admin_tg_id = (st.session_state.get("admin_notify_chat_id") or "").strip()
-    tg_token = (st.session_state.get("tg_bot_token") or "").strip()
-    if admin_tg_id and tg_token:
-        send_telegram_alert(tg_token, admin_tg_id, summary, timeout)
-
-
-def process_incoming_customer_chat(customer: str, channel: str, customer_msg: str, timeout: int) -> dict:
-    txt = (customer_msg or "").strip()
-    lower_txt = txt.lower()
-    raw_kw = st.session_state.get("chat_auto_keywords_raw", "ping, test, hello, hi, signal, signals, yes, interested")
-    instant_triggers = tuple(k.strip().lower() for k in re.split(r"[,;\n]+", raw_kw) if k.strip())
-    max_auto_len = int(st.session_state.get("chat_auto_max_len", 65))
-    has_question_mark = "?" in txt
-    needs_human = has_question_mark or (not any(w in lower_txt for w in instant_triggers)) or len(txt) > max_auto_len
-
-    if needs_human:
-        bot_reply = st.session_state.get(
-            "chat_wait_reply_template",
-            "Welcome to Malika Action Price Edge! Please wait a moment while I check your message and prepare the exact reply for you.",
-        )
-        status = "NEEDS_YOUR_FEED"
-    else:
-        bot_reply = st.session_state.get(
-            "chat_auto_reply_template",
-            "Welcome to Malika Action Price Edge! Thanks for replying—we are sending test signals and details.",
-        )
-        status = "AUTO_ANSWERED"
-
-    reply_url = (st.session_state.get("reply_dispatch_webhook_url") or st.session_state.get("alert_webhook_url") or "").strip()
-    if reply_url:
-        send_make_webhook_alert(reply_url, f"{channel}_CHAT_REPLY", customer, "MALIKA_CHAT", bot_reply, timeout)
-
-    if needs_human:
-        notify_admin_needs_feed(customer, channel, txt, bot_reply, timeout)
-
-    thread_item = {
-        "id": f"chat_{int(datetime.now().timestamp() * 1000)}",
-        "customer": customer,
-        "channel": channel,
-        "customer_msg": txt,
-        "status": status,
-        "bot_reply": bot_reply,
-        "your_feed": "",
-        "updated_at": datetime.now().strftime("%H:%M:%S"),
-    }
-    st.session_state["chat_threads"].insert(0, thread_item)
-    return thread_item
+        return False, str(exc)
 
 
 def dispatch_bulk_pips_alert(
@@ -1226,7 +1071,7 @@ def dispatch_bulk_pips_alert(
     phones: list[str],
     custom_message: str,
     telem_info: dict,
-    timeout: int,
+    timeout: int = 15,
     webhook_url: str = "",
     wa_token: str = "",
     wa_phone_id: str = "",
@@ -1234,225 +1079,153 @@ def dispatch_bulk_pips_alert(
     tiktok_targets: list[str] | None = None,
     include_cta: bool = True,
     balance_usd: float = 0.0,
-) -> dict:
-    emails = emails or []
-    tiktok_targets = tiktok_targets or []
-    tg_chat_ids = parse_list_items(st.session_state.get("tg_chat_ids_raw", ""))
-
-    msg_text = (custom_message or "").strip() or build_default_alert_message(
+):
+    msg = (custom_message or "").strip() or build_default_alert_message(
         symbol, telem_info or {}, include_cta=include_cta, balance_usd=balance_usd
     )
-    if (custom_message or "").strip() and include_cta and "Malika Action Price Edge" not in msg_text:
-        msg_text += "\n\nWelcome to Malika Action Price Edge! Test these signals & send back your reply."
+    results = []
+    ch = str(channel or "ALL_IN_ONE").upper()
+    emails = emails or []
+    tiktok_targets = tiktok_targets or []
 
-    per_phone_results = []
-    sent_count = 0
-    failed_count = 0
-    bridge_gateway_missing = False
+    if ch in ("SMS_ONLY", "ALL_IN_ONE"):
+        for ph in phones:
+            ok, det = send_africastalking_sms_alert(ph, msg)
+            results.append({"channel": "SMS", "recipient": ph, "ok": ok, "detail": det})
 
-    def record_target(recipient_label: str, ch_name: str, ok: bool, detail: str):
-        nonlocal sent_count, failed_count
-        if ok:
-            sent_count += 1
-        else:
-            failed_count += 1
-        per_phone_results.append({"phone": recipient_label, "channel": ch_name, "ok": ok, "detail": detail})
-
-    if channel in ("WHATSAPP_ONLY", "ALL_IN_ONE", "BOTH", "WHATSAPP") and phones:
-        for phone in phones:
-            ok, detail = send_whatsapp_gateway_alert(
-                wa_url=st.session_state.get("wa_gateway_url", ""),
-                wa_token=st.session_state.get("wa_gateway_token", "") or wa_token,
-                webhook_fallback_url=webhook_url,
-                phone=phone,
-                symbol=symbol,
-                text=msg_text,
-                timeout=timeout,
-            )
-            record_target(phone, "WHATSAPP", ok, detail)
-
-    if channel in ("SMS_ONLY", "ALL_IN_ONE", "BOTH", "SMS") and phones:
-        for phone in phones:
-            one_ok, one_detail = send_africastalking_sms_alert(phone=phone, text=msg_text)
-            if not one_ok and st.session_state.get("sms_http_url", "").strip():
-                http_ok, http_detail = send_sms_http_alert(
-                    sms_url=st.session_state.get("sms_http_url", ""),
-                    method=st.session_state.get("sms_http_method", "POST"),
-                    api_key=st.session_state.get("sms_http_api_key", ""),
-                    sender_id=st.session_state.get("sms_http_sender_id", "MalikaEdge"),
-                    phone=phone,
-                    symbol=symbol,
-                    text=msg_text,
-                    timeout=timeout,
-                )
-                if http_ok:
-                    one_ok, one_detail = True, http_detail
-                else:
-                    one_detail = f"{one_detail} | {http_detail}"
-
-            if not one_ok:
+    if ch in ("WHATSAPP_ONLY", "ALL_IN_ONE"):
+        for ph in phones:
+            if webhook_url:
+                ok, det = send_make_webhook_alert(webhook_url, "WHATSAPP", ph, symbol, msg, timeout=timeout)
+            elif wa_token and wa_phone_id:
                 try:
                     r = requests.post(
-                        f"{bridge_url.rstrip('/')}/send_pips_alert",
+                        f"https://graph.facebook.com/v20.0/{wa_phone_id}/messages",
+                        headers={"Authorization": f"Bearer {wa_token}"},
                         json={
-                            "secret": bridge_secret,
-                            "symbol": symbol,
-                            "channel": "SMS",
-                            "phone_number": phone,
-                            "custom_message": msg_text,
+                            "messaging_product": "whatsapp",
+                            "to": ph.lstrip("+"),
+                            "type": "text",
+                            "text": {"body": msg},
                         },
                         timeout=timeout,
                     )
-                    data = r.json() if r.content else {}
-                    if data.get("ok"):
-                        one_ok = True
-                        one_detail = "Sent via bridge"
-                    else:
-                        br_err = data.get("error") or str(data.get("results") or "Bridge rejected")
-                        if "not configured" in br_err.lower():
-                            bridge_gateway_missing = True
-                        one_detail = f"{one_detail} | Bridge: {br_err}"
+                    ok, det = (200 <= r.status_code < 300), f"HTTP {r.status_code}"
                 except Exception as exc:
-                    one_detail = f"{one_detail} | Bridge error: {exc}"
+                    ok, det = False, str(exc)
+            else:
+                ok, det = False, "WhatsApp webhook/API not configured"
+            results.append({"channel": "WHATSAPP", "recipient": ph, "ok": ok, "detail": det})
 
-            if not one_ok and webhook_url.strip():
-                wh_ok, wh_detail = send_make_webhook_alert(webhook_url, "SMS", phone, symbol, msg_text, timeout)
-                if wh_ok:
-                    one_ok, one_detail = True, wh_detail
-                else:
-                    one_detail = f"{one_detail} | {wh_detail}"
+    if ch in ("TELEGRAM", "ALL_IN_ONE"):
+        tg_tok = str(st.session_state.get("tg_bot_token") or "").strip()
+        tg_ids = parse_list_items(str(st.session_state.get("tg_chat_ids_raw") or ""))
+        for cid in tg_ids:
+            ok, det = send_telegram_alert(tg_tok, cid, msg, timeout=timeout)
+            results.append({"channel": "TELEGRAM", "recipient": cid, "ok": ok, "detail": det})
 
-            record_target(phone, "SMS", one_ok, one_detail)
+    if ch in ("EMAIL", "ALL_IN_ONE"):
+        for em in emails:
+            ok, det = send_email_alert(em, f"Malika P.A.A Signal: {symbol}", msg)
+            results.append({"channel": "EMAIL", "recipient": em, "ok": ok, "detail": det})
 
-    if channel in ("TELEGRAM", "ALL_IN_ONE") and tg_chat_ids:
-        for cid in tg_chat_ids:
-            ok, detail = send_telegram_alert(st.session_state.get("tg_bot_token", ""), cid, msg_text, timeout)
-            if not ok and webhook_url.strip():
-                ok, detail = send_make_webhook_alert(webhook_url, "TELEGRAM", cid, symbol, msg_text, timeout)
-            record_target(cid, "TELEGRAM", ok, detail)
+    if ch in ("TIKTOK", "ALL_IN_ONE"):
+        tt_url = str(st.session_state.get("tiktok_endpoint_url") or "").strip()
+        for tgt in tiktok_targets:
+            if tt_url:
+                ok, det = send_make_webhook_alert(tt_url, "TIKTOK", tgt, symbol, msg, timeout=timeout)
+            else:
+                ok, det = False, "TikTok endpoint not configured"
+            results.append({"channel": "TIKTOK", "recipient": tgt, "ok": ok, "detail": det})
 
-    if channel in ("EMAIL", "ALL_IN_ONE") and emails:
-        subject = f"Malika Action Price Edge Alert: {symbol}"
-        for addr in emails:
-            ok, detail = send_email_alert(
-                smtp_host=st.session_state.get("smtp_host", ""),
-                smtp_port=int(st.session_state.get("smtp_port", 587)),
-                smtp_user=st.session_state.get("smtp_user", ""),
-                smtp_pass=st.session_state.get("smtp_pass", ""),
-                smtp_from=st.session_state.get("smtp_from", ""),
-                use_tls=bool(st.session_state.get("smtp_use_tls", True)),
-                to_email=addr,
-                subject=subject,
-                body_text=msg_text,
-                timeout=timeout,
-            )
-            if not ok and webhook_url.strip():
-                ok, detail = send_make_webhook_alert(webhook_url, "EMAIL", addr, symbol, msg_text, timeout)
-            record_target(addr, "EMAIL", ok, detail)
-
-    if channel in ("TIKTOK", "ALL_IN_ONE") and (tiktok_targets or st.session_state.get("tiktok_endpoint_url") or webhook_url.strip()):
-        tt_list = tiktok_targets or ["tiktok_audience"]
-        for handle in tt_list:
-            ok, detail = send_tiktok_webhook_alert(
-                tiktok_url=st.session_state.get("tiktok_endpoint_url", ""),
-                tiktok_token=st.session_state.get("tiktok_access_token", ""),
-                webhook_fallback_url=webhook_url,
-                recipient_handle=handle,
-                symbol=symbol,
-                text=msg_text,
-                timeout=timeout,
-            )
-            record_target(handle, "TIKTOK", ok, detail)
-
-    total_attempts = sent_count + failed_count
-    if total_attempts == 0:
-        res_err = {
-            "ok": False,
-            "error": "Add at least 1 recipient (phone, email, Telegram chat ID, or TikTok/Make webhook) before sending.",
-            "symbol": symbol,
-            "channel": channel,
-            "total_phones": 0,
-            "sent_count": 0,
-            "failed_count": 0,
-            "results": [],
-        }
-        st.session_state["last_alert_response"] = res_err
-        return res_err
-
-    summary_err = ""
-    if failed_count > 0:
-        detail_bits = [f"{r['phone']} ({r['channel']}): {r['detail']}" for r in per_phone_results if not r["ok"]]
-        if bridge_gateway_missing and not webhook_url.strip():
-            summary_err = f"Sent {sent_count}/{total_attempts} — {failed_count} failed. " + " | ".join(detail_bits[:3])
-        else:
-            summary_err = f"Sent {sent_count}/{total_attempts} ({failed_count} failed) — " + " | ".join(detail_bits[:3])
-
-    res_out = {
-        "ok": sent_count > 0 and failed_count == 0,
-        "partial": sent_count > 0 and failed_count > 0,
-        "error": summary_err,
+    sent_cnt = sum(1 for r in results if r["ok"])
+    total_cnt = len(results)
+    resp_json = {
+        "ok": total_cnt > 0 and sent_cnt == total_cnt,
+        "partial": total_cnt > 0 and 0 < sent_cnt < total_cnt,
         "symbol": symbol,
-        "channel": channel,
-        "total_phones": total_attempts,
-        "sent_count": sent_count,
-        "failed_count": failed_count,
-        "message": msg_text,
-        "results": per_phone_results,
+        "channel": ch,
+        "total_phones": total_cnt,
+        "sent_count": sent_cnt,
+        "message": msg,
+        "results": results,
+        "error": "" if total_cnt > 0 else "No recipients configured for selected channel.",
     }
-    st.session_state["last_alert_response"] = res_out
-    return res_out
+    st.session_state["last_alert_response"] = resp_json
+    return resp_json
 
 
-def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret: str, timeout: int, balance_usd: float = 0.0):
+def process_incoming_customer_chat(customer: str, channel: str, msg_text: str, timeout: int = 10) -> dict:
+    kw_list = [k.strip().lower() for k in parse_list_items(st.session_state.get("chat_auto_keywords_raw") or "")]
+    max_len = int(st.session_state.get("chat_auto_max_len") or 65)
+    low = msg_text.strip().lower()
+    is_simple = (len(low) <= max_len and "?" not in low) or any(k and k in low for k in kw_list)
+    if is_simple:
+        reply = str(st.session_state.get("chat_auto_reply_template") or "")
+        status = "AUTO_REPLIED"
+    else:
+        reply = str(st.session_state.get("chat_wait_reply_template") or "")
+        status = "NEEDS_YOUR_FEED"
+        admin_cid = str(st.session_state.get("admin_notify_chat_id") or "").strip()
+        tg_tok = str(st.session_state.get("tg_bot_token") or "").strip()
+        if admin_cid and tg_tok:
+            send_telegram_alert(tg_tok, admin_cid, f"Needs feed ({channel}) {customer}: {msg_text}", timeout=timeout)
+
+    thread = {
+        "id": f"th_{int(datetime.now().timestamp() * 1000)}",
+        "customer": customer,
+        "channel": channel,
+        "customer_msg": msg_text,
+        "status": status,
+        "bot_reply": reply,
+        "your_feed": "",
+        "updated_at": datetime.now().strftime("%H:%M:%S"),
+    }
+    threads = list(st.session_state.get("chat_threads") or [])
+    threads.insert(0, thread)
+    st.session_state["chat_threads"] = threads[:60]
+    return thread
+
+
+def maybe_send_automatic_signal_sms(
+    telem: dict,
+    bridge_url: str,
+    bridge_secret: str,
+    req_timeout: int,
+    balance_usd: float = 0.0,
+):
     if not st.session_state.get("auto_sms_alerts_enabled"):
         return
-    if not isinstance(telem, dict) or not telem:
-        return
-
-    use_sandbox = bool(st.session_state.get("at_use_sandbox", True))
-    ch = st.session_state.get("auto_sms_channel", "SMS_ONLY")
-    if not use_sandbox and ch in ("SMS_ONLY", "ALL_IN_ONE") and not st.session_state.get("sms_live_verified", False):
-        st.session_state["last_auto_sms_status"] = {
-            "time": datetime.now().strftime("%H:%M:%S"),
-            "symbol": "GATE",
-            "action": "PAUSED",
-            "ok": False,
-            "summary": "Live test not verified yet — run 'Send Test SMS Now' after recharge",
-        }
-        return
-
-    phones = parse_phone_numbers(st.session_state.get("alert_phones_raw", ""))
+    phones = parse_phone_numbers(st.session_state.get("alert_phones_raw") or "")
     if not phones:
         return
-
     seen_keys = set(st.session_state.get("sent_auto_signal_keys") or [])
     new_keys = []
-
-    for sym, info in telem.items():
-        if not isinstance(info, dict):
+    ch = str(st.session_state.get("auto_sms_channel") or "SMS_ONLY")
+    for sym, info in (telem or {}).items():
+        if not isinstance(info, dict) or not info.get("execution_eligible"):
             continue
-        action, _, eligible_exec = resolve_signal_state(info)
-        if action not in ("BUY", "SELL") or not eligible_exec:
+        action, _, _ = resolve_signal_state(info)
+        if action not in ("BUY", "SELL"):
             continue
         entry_q, _ = evaluate_price_action_entry(info, action)
-        if entry_q not in ("PRIME", "CLEAR"):
+        if entry_q in BLOCKED_ENTRY_QUALITIES:
             continue
-        entry_px = info.get("action_price", info.get("rec_entry", ""))
-        sl_px = info.get("rec_sl_price", "")
-        tp1_px = info.get("rec_tp1_price", "")
-        sig_key = f"{sym}|{action}|{entry_px}|{sl_px}|{tp1_px}"
+        sig_key = str(info.get("event_key") or f"{sym}:{action}:{info.get('bar_time', '')}")
         if sig_key in seen_keys:
             continue
-
+        msg = build_default_alert_message(
+            sym, info, include_cta=bool(st.session_state.get("include_welcome_cta", True)), balance_usd=balance_usd
+        )
         res = dispatch_bulk_pips_alert(
             bridge_url=bridge_url,
             bridge_secret=bridge_secret,
             symbol=sym,
             channel=ch,
             phones=phones,
-            custom_message="",
+            custom_message=msg,
             telem_info=info,
-            timeout=timeout,
+            timeout=max(req_timeout, 12),
             webhook_url=st.session_state.get("alert_webhook_url", ""),
             wa_token=st.session_state.get("alert_wa_token", ""),
             wa_phone_id=st.session_state.get("alert_wa_phone_id", ""),
@@ -1468,7 +1241,6 @@ def maybe_send_automatic_signal_sms(telem: dict, bridge_url: str, bridge_secret:
             "ok": bool(res.get("ok") or res.get("partial")),
             "summary": f"{res.get('sent_count', 0)}/{res.get('total_phones', 0)} sent",
         }
-
     if new_keys:
         st.session_state["sent_auto_signal_keys"] = list(seen_keys)[-200:]
 
@@ -1522,6 +1294,8 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
     st.markdown(
         f"#### 📏 Pips Breakdown & Price Action — {symbol} ({action} · {stars_lbl} · `{entry_q}`) · **Rec Lot: `{rec_lot}`** ({tier_lbl}) · **{sr_badge}**"
     )
+    if entry_q in BLOCKED_ENTRY_QUALITIES:
+        st.warning(f"Entry quality guard triggered (`{entry_q}`): {entry_note}")
     st.caption(
         f"Entry Check: **{entry_note}** | Candle/Shape: **{candle_txt}** | Swings High/Low: **{sw_h} / {sw_l}** ({bos_txt}) | "
         f"Est Risk/Reward: **-${sl_usd:.2f} / +${tp_usd:.2f}** | Levels: {sr_detail}"
@@ -2044,10 +1818,17 @@ def render_control_center(prefix: str):
         )
         order_sym = st.selectbox("Pair / Symbol", options=manual_choices, index=0, key=f"{prefix}_ord_sym")
         cur_bal_m = float(cur_payload_m.get("balance") or 0.0)
-        rec_lot_m, rec_tier_m = recommend_lot_size(cur_bal_m, order_sym, cur_telem_m.get(order_sym))
+        sym_info_m = cur_telem_m.get(order_sym) or {}
+        rec_lot_m, rec_tier_m = recommend_lot_size(cur_bal_m, order_sym, sym_info_m)
         st.caption(f"Recommended Lot for {order_sym}: **{rec_lot_m}** ({rec_tier_m})")
         default_side_idx = 0 if "BOOM" in order_sym.upper() else (1 if "CRASH" in order_sym.upper() else 0)
         order_side = st.radio("Side", ["BUY", "SELL"], index=default_side_idx, horizontal=True, key=f"{prefix}_ord_side")
+        if sym_info_m:
+            m_eq, m_note = evaluate_price_action_entry(sym_info_m, order_side)
+            if m_eq in BLOCKED_ENTRY_QUALITIES:
+                st.warning(f"Manual override check: `{m_eq}` — {m_note}")
+            else:
+                st.caption(f"Entry Check: `{m_eq}` — {m_note}")
         default_lot_val = (
             rec_lot_m
             if cur_bal_m > 0
