@@ -2047,6 +2047,17 @@ def render_live_dashboard():
             align_val = info.get("htf_align_status", "-")
             stars_num, stars_lbl = format_star_rating(info)
             entry_q, entry_note = evaluate_price_action_entry(info, action_val)
+            gate_reason_norm = str(gate_reason or "").strip().upper()
+            gate_badge_norm = str(gate_badge or "").strip().upper()
+            is_exec_ready = (
+                bool(info.get("execution_eligible"))
+                or gate_reason_norm == "EXEC_READY"
+                or gate_badge_norm in {"EXEC READY", "EXEC_READY"}
+            )
+            if is_exec_ready:
+                entry_q = "EXEC_READY"
+            elif "TIGHT_S1" in gate_reason_norm or "TIGHT_R1" in gate_reason_norm:
+                entry_q = "TIGHT_SR"
             if search_q:
                 haystack = (
                     f"{sym} {action_val} {gate_badge} {gate_reason} {entry_q} {entry_note} "
@@ -2054,7 +2065,6 @@ def render_live_dashboard():
                 ).lower()
                 if search_q not in haystack:
                     continue
-
             sr_badge, sr_line = format_sr_table_cells(info)
             rec_lot_val, _ = recommend_lot_size(balance_val, sym, info)
             score_val = int(info.get("spike_score", 0) or 0)
