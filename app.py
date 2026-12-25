@@ -284,12 +284,10 @@ def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
     if is_sell and not (tp1 < entry < sl):
         return "INVALID_PX", "SELL levels inverted vs SL/TP1"
 
-    # Layer 4a: Spread / execution friction guard
     spread = _safe_float(info.get("spread_price", info.get("spread")))
     if spread is not None and spread > risk * 0.25:
         return "HIGH_SPREAD", f"Spread {spread:.4g} > 25% of SL risk"
 
-    # Layer 1: Directional structure & BOS alignment
     bos = str(info.get("bos") or "NONE").upper()
     pa_check_raw = str(info.get("pa_check") or "").strip()
     pa_check = pa_check_raw.upper()
@@ -304,7 +302,6 @@ def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
     if opposed_bos and "SWEEP" not in pa_check:
         return "COUNTER_BOS", f"Opposing structure ({bos})"
 
-    # Layer 2: POI / S&R room & strength check
     sr = info.get("sr_levels") or {}
     comb = sr.get("combined") or {}
     sups = [s for s in (comb.get("support") or []) if isinstance(s, dict)]
@@ -328,7 +325,6 @@ def evaluate_price_action_entry(info: dict, action_val: str) -> tuple[str, str]:
             room_ok = False
             room_note = f"Obstacle {dist:.4g} ahead (<{min_room/risk:.2f}x SL)"
 
-    # Layer 3: Directional candle / trigger & POI reaction
     candle = str(info.get("candle_pattern") or "").upper()
     buy_candle_ok = (
         any(k in candle for k in ("BULL", "HAMMER", "PIN", "MORNING", "INSIDE"))
@@ -650,6 +646,8 @@ for k, v in {
     "show_logs_ledger_section": False,
     "cfg_hydrated": False,
     "cfg_auto_mode": False,
+    "cfg_auto_exec_enabled": True,
+    "cfg_auto_exec_all_ready": True,
     "cfg_auto_refresh": True,
     "cfg_fx_auto": True,
     "cfg_auto_pick": True,
@@ -765,6 +763,8 @@ def build_default_alert_message(symbol: str, info: dict, include_cta: bool = Tru
     sw_h = info.get("swing_high", "-")
     sw_l = info.get("swing_low", "-")
     bos_txt = info.get("bos", "NONE")
+    fakeout_txt = info.get("fakeout", "NONE")
+    weakness_txt = info.get("weakness", "NONE")
     _, sr_line = format_sr_table_cells(info or {})
     rec_lot, _ = recommend_lot_size(balance_usd, symbol, info)
     msg = (
@@ -774,7 +774,7 @@ def build_default_alert_message(symbol: str, info: dict, include_cta: bool = Tru
         f"TP1: {tp1_px} (+{tp1_pips} pips)\n"
         f"TP2: {tp2_px} (+{tp2_pips} pips)\n"
         f"TP3: {tp3_px} (+{tp3_pips} pips)\n"
-        f"PA: {candle_txt} | Swings H/L: {sw_h}/{sw_l} ({bos_txt}) | {entry_note}\n"
+        f"PA: {candle_txt} | Swings H/L: {sw_h}/{sw_l} ({bos_txt}) | Sweep: {fakeout_txt} | Weak: {weakness_txt} | {entry_note}\n"
         f"S/R: {sr_line}"
     )
     if include_cta:
@@ -814,6 +814,8 @@ def hydrate_from_payload(payload: dict, force: bool = False):
 
     bool_map = {
         "auto_mode": "cfg_auto_mode",
+        "auto_exec_enabled": "cfg_auto_exec_enabled",
+        "auto_exec_all_ready": "cfg_auto_exec_all_ready",
         "forex_auto_enabled": "cfg_fx_auto",
         "auto_pick_enabled": "cfg_auto_pick",
         "trend_only_pick": "cfg_trend_only_pick",
@@ -930,6 +932,8 @@ def push_mode_settings(
     body = {
         "secret": bridge_secret,
         "auto_mode": bool(st.session_state["cfg_auto_mode"]),
+        "auto_exec_enabled": bool(st.session_state.get("cfg_auto_exec_enabled", True)),
+        "auto_exec_all_ready": bool(st.session_state.get("cfg_auto_exec_all_ready", True)),
         "forex_auto_enabled": bool(st.session_state["cfg_fx_auto"]),
         "auto_pick_enabled": bool(st.session_state["cfg_auto_pick"]),
         "trend_only_pick": bool(st.session_state["cfg_trend_only_pick"]),
@@ -1288,6 +1292,8 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
     sw_h = info.get("swing_high", "-")
     sw_l = info.get("swing_low", "-")
     bos_txt = info.get("bos", "NONE")
+    fakeout_txt = info.get("fakeout", "NONE")
+    weakness_txt = info.get("weakness", "NONE")
     sl_usd = info.get("rec_sl_usd", 0.0)
     tp_usd = info.get("rec_tp_usd", 0.0)
 
@@ -1298,6 +1304,7 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
         st.warning(f"Entry quality guard triggered (`{entry_q}`): {entry_note}")
     st.caption(
         f"Entry Check: **{entry_note}** | Candle/Shape: **{candle_txt}** | Swings High/Low: **{sw_h} / {sw_l}** ({bos_txt}) | "
+        f"Sweep: **{fakeout_txt}** | Weakness: **{weakness_txt}** | "
         f"Est Risk/Reward: **-${sl_usd:.2f} / +${tp_usd:.2f}** | Levels: {sr_detail}"
     )
     p1, p2, p3, p4, p5, p6 = st.columns(6)
@@ -1327,13 +1334,15 @@ def render_pips_breakdown_panel(symbol: str, info: dict, balance_usd: float = 0.
 
     htf_sw = info.get("htf_swings") or {}
     if htf_sw:
-        st.markdown("**Multi-Timeframe Swing Highs / Lows & BOS**")
+        st.markdown("**Multi-Timeframe Swing Highs / Lows, BOS & Sweeps**")
         sw_rows = [
             {
                 "Timeframe": tf_k,
                 "Swing High": v.get("high", "-"),
                 "Swing Low": v.get("low", "-"),
                 "Break of Structure": v.get("bos", "NONE"),
+                "Fakeout / Sweep": v.get("fakeout", "NONE"),
+                "Trend Weakness": v.get("weakness", "NONE"),
             }
             for tf_k, v in htf_sw.items()
             if isinstance(v, dict)
@@ -1562,11 +1571,28 @@ def render_control_center(prefix: str):
         value=bool(st.session_state["cfg_auto_mode"]),
         key=f"{prefix}_auto_mode",
     )
-    if auto_spike_val != bool(st.session_state["cfg_auto_mode"]):
+    auto_exec_val = st.toggle(
+        "🤖 Allow Order Dispatch (EXEC_READY)",
+        value=bool(st.session_state.get("cfg_auto_exec_enabled", True)),
+        key=f"{prefix}_auto_exec_on",
+    )
+    auto_all_ready_val = st.checkbox(
+        "Execute All Ready Pairs (Beyond Top Picks)",
+        value=bool(st.session_state.get("cfg_auto_exec_all_ready", True)),
+        key=f"{prefix}_auto_all_ready",
+    )
+    mode_changed = (
+        auto_spike_val != bool(st.session_state["cfg_auto_mode"])
+        or auto_exec_val != bool(st.session_state.get("cfg_auto_exec_enabled", True))
+        or auto_all_ready_val != bool(st.session_state.get("cfg_auto_exec_all_ready", True))
+    )
+    if mode_changed:
         st.session_state["cfg_auto_mode"] = auto_spike_val
+        st.session_state["cfg_auto_exec_enabled"] = auto_exec_val
+        st.session_state["cfg_auto_exec_all_ready"] = auto_all_ready_val
         try:
             push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
-            st.toast(f"Auto Execution {'ON' if auto_spike_val else 'OFF'}")
+            st.toast(f"Auto Execution {'ON' if (auto_spike_val and auto_exec_val) else 'OFF'}")
         except Exception as exc:
             st.error(f"Mode update failed: {exc}")
 
@@ -1917,12 +1943,14 @@ def render_live_dashboard():
     last_sync_lbl = st.session_state.get("last_sync_time") or "pending"
     sync_ts = float(st.session_state.get("last_sync_ts") or 0.0)
     sync_age_txt = f" ({max(0, int(datetime.now().timestamp() - sync_ts))}s ago)" if sync_ts > 0 else ""
+    exec_reason_lbl = str(payload.get("last_auto_exec_reason") or "IDLE")
 
     st.markdown("## ⚡ Live Market Telemetry & Action Signals")
     st.caption(
         f"Active Broker: **{active_broker_lbl}**"
         + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
         + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}`{sync_age_txt} · **{market_status['badge_text']}**"
+        + f" · Exec: `{exec_reason_lbl}`"
         + (" · **Table Frozen**" if freeze_table else "")
     )
 
@@ -2044,6 +2072,8 @@ def render_live_dashboard():
 
             candle_val = info.get("candle_pattern", "-")
             bos_val = info.get("bos", "NONE")
+            fakeout_val = info.get("fakeout", "NONE")
+            weakness_val = info.get("weakness", "NONE")
             align_val = info.get("htf_align_status", "-")
             stars_num, stars_lbl = format_star_rating(info)
             entry_q, entry_note = evaluate_price_action_entry(info, action_val)
@@ -2061,7 +2091,7 @@ def render_live_dashboard():
             if search_q:
                 haystack = (
                     f"{sym} {action_val} {gate_badge} {gate_reason} {entry_q} {entry_note} "
-                    f"{stars_lbl} {candle_val} {bos_val} {align_val}"
+                    f"{stars_lbl} {candle_val} {bos_val} {fakeout_val} {weakness_val} {align_val}"
                 ).lower()
                 if search_q not in haystack:
                     continue
@@ -2090,6 +2120,8 @@ def render_live_dashboard():
                         "TP 2": f"{info.get('rec_tp2_price', '-')} (+{info.get('tp2_pips', 0)}p)",
                         "Candle": candle_val,
                         "BOS": bos_val,
+                        "Sweep": fakeout_val,
+                        "Weakness": weakness_val,
                         "Alignment": align_val,
                         "S/R Strength": sr_badge,
                         "S/R Levels": sr_line,
@@ -2140,6 +2172,8 @@ def render_live_dashboard():
                         "TP 2": st.column_config.TextColumn("TP 2", width="medium"),
                         "Candle": st.column_config.TextColumn("Candle", width="medium"),
                         "BOS": st.column_config.TextColumn("BOS", width="small"),
+                        "Sweep": st.column_config.TextColumn("Sweep", width="medium"),
+                        "Weakness": st.column_config.TextColumn("Weakness", width="medium"),
                         "Alignment": st.column_config.TextColumn("Alignment", width="medium"),
                         "S/R Strength": st.column_config.TextColumn("S/R Strength", width="medium"),
                         "S/R Levels": st.column_config.TextColumn("S/R Levels", width="large"),
