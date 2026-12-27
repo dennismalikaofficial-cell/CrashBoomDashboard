@@ -203,7 +203,7 @@ ALL_ALERT_SYMBOLS = ALL_BOOM_CRASH + MAJOR_FOREX_PAIRS
 CURRENCIES = ["USD", "EUR", "GBP", "JPY", "CHF", "AUD", "CAD", "NZD", "XAU", "GOLD"]
 ALERT_CHANNELS = ["ALL_IN_ONE", "WHATSAPP_ONLY", "SMS_ONLY", "TELEGRAM", "EMAIL", "TIKTOK"]
 ACTIONABLE_OR_HOLD = {"BUY", "SELL", "HOLD BUY", "HOLD SELL"}
-BLOCKED_ENTRY_QUALITIES = {"MISSING_PX", "INVALID_PX", "HIGH_SPREAD", "COUNTER_BOS", "TIGHT_SR"}
+BLOCKED_ENTRY_QUALITIES = {"MISSING_PX", "INVALID_PX", "HIGH_SPREAD", "COUNTER_BOS", "TIGHT_SR", "GUARDED"}
 
 FALLBACK_WEEKLY_SCHEDULE = {
     "Monday": ["Boom 1000 Index", "Crash 1000 Index", "EURUSD", "GBPUSD", "GOLD"],
@@ -654,6 +654,7 @@ for k, v in {
     "cfg_trend_only_pick": True,
     "cfg_pick_cadence": "HOURLY",
     "cfg_pick_count": 2,
+    "cfg_allowed_symbols": [],
     "cfg_use_schedule": True,
     "cfg_news_on": True,
     "cfg_news_pre_min": 60,
@@ -677,10 +678,18 @@ for k, v in {
     "cfg_min_spike_score": 62,
     "cfg_min_fx_score": 65,
     "cfg_cooldown_bars": 5,
+    "cfg_block_tight_sr": True,
+    "cfg_require_clean_sr_room": True,
+    "cfg_block_weak_candles": True,
+    "cfg_min_sr_tier": "MEDIUM",
+    "cfg_max_sl_points": 0.0,
     "cfg_h1_sl_tp_on": True,
     "cfg_h1_sl_mult": 1.4,
     "cfg_h1_tp_rr": 2.0,
     "cfg_tp_order_target": "TP2",
+    "cfg_use_manual_sl_tp": False,
+    "cfg_manual_sl_points": 150.0,
+    "cfg_manual_tp_points": 250.0,
     "cfg_trail_sl_on": True,
     "cfg_trail_start_usd": 0.50,
     "cfg_trail_step_usd": 0.25,
@@ -826,7 +835,11 @@ def hydrate_from_payload(payload: dict, force: bool = False):
         "htf_confirm_h4_d1": "cfg_htf_confirm_h4_d1",
         "htf_strict_all_tf": "cfg_htf_strict_all",
         "m1_pullback_filter": "cfg_m1_pullback_filter",
+        "block_tight_sr": "cfg_block_tight_sr",
+        "require_clean_sr_room": "cfg_require_clean_sr_room",
+        "block_weak_candles": "cfg_block_weak_candles",
         "h1_sl_tp_enabled": "cfg_h1_sl_tp_on",
+        "use_manual_sl_tp": "cfg_use_manual_sl_tp",
         "trailing_sl_enabled": "cfg_trail_sl_on",
         "auto_exit_on_flip": "cfg_auto_exit_on_flip",
         "exit_cut_loss_on_flip": "cfg_exit_cut_loss_on_flip",
@@ -834,6 +847,17 @@ def hydrate_from_payload(payload: dict, force: bool = False):
     for p_key, s_key in bool_map.items():
         if p_key in payload:
             st.session_state[s_key] = bool(payload[p_key])
+
+    if isinstance(payload.get("allowed_symbols"), list):
+        st.session_state["cfg_allowed_symbols"] = list(payload["allowed_symbols"])
+    if str(payload.get("min_sr_tier") or "").upper() in ("POOR", "MEDIUM", "STRONG"):
+        st.session_state["cfg_min_sr_tier"] = str(payload["min_sr_tier"]).upper()
+    if "max_sl_points" in payload:
+        st.session_state["cfg_max_sl_points"] = float(payload["max_sl_points"])
+    if "manual_sl_points" in payload:
+        st.session_state["cfg_manual_sl_points"] = float(payload["manual_sl_points"])
+    if "manual_tp_points" in payload:
+        st.session_state["cfg_manual_tp_points"] = float(payload["manual_tp_points"])
 
     if "news_pre_lock_minutes" in payload:
         st.session_state["cfg_news_pre_min"] = max(1, int(payload["news_pre_lock_minutes"]))
@@ -940,6 +964,7 @@ def push_mode_settings(
         "auto_pick_cadence": st.session_state["cfg_pick_cadence"],
         "auto_pick_count": int(st.session_state["cfg_pick_count"]),
         "force_repick": bool(force_repick),
+        "allowed_symbols": list(st.session_state.get("cfg_allowed_symbols") or []),
         "use_daily_schedule": bool(st.session_state["cfg_use_schedule"]),
         "use_session_window": False,
         "news_guard_enabled": bool(st.session_state["cfg_news_on"]),
@@ -955,11 +980,19 @@ def push_mode_settings(
         "min_spike_score": int(st.session_state["cfg_min_spike_score"]),
         "min_fx_score": int(st.session_state["cfg_min_fx_score"]),
         "cooldown_bars": int(st.session_state["cfg_cooldown_bars"]),
+        "block_tight_sr": bool(st.session_state.get("cfg_block_tight_sr", True)),
+        "require_clean_sr_room": bool(st.session_state.get("cfg_require_clean_sr_room", True)),
+        "block_weak_candles": bool(st.session_state.get("cfg_block_weak_candles", True)),
+        "min_sr_tier": str(st.session_state.get("cfg_min_sr_tier", "MEDIUM")).upper(),
+        "max_sl_points": float(st.session_state.get("cfg_max_sl_points", 0.0)),
         "h1_sl_tp_enabled": bool(st.session_state["cfg_h1_sl_tp_on"]),
         "h1_sl_atr_mult": float(st.session_state["cfg_h1_sl_mult"]),
         "h1_tp_rr": float(st.session_state["cfg_h1_tp_rr"]),
         "tp_order_target": str(st.session_state.get("cfg_tp_order_target", "TP2")).upper(),
         "use_recommended_sl_tp": True,
+        "use_manual_sl_tp": bool(st.session_state.get("cfg_use_manual_sl_tp", False)),
+        "manual_sl_points": float(st.session_state.get("cfg_manual_sl_points", 150.0)),
+        "manual_tp_points": float(st.session_state.get("cfg_manual_tp_points", 250.0)),
         "use_recommended_lot": use_rec_lot,
         "trailing_sl_enabled": bool(st.session_state["cfg_trail_sl_on"]),
         "trail_start_dollars": float(st.session_state["cfg_trail_start_usd"]),
@@ -1596,6 +1629,64 @@ def render_control_center(prefix: str):
         except Exception as exc:
             st.error(f"Mode update failed: {exc}")
 
+    with st.popover("🎯 Allowed Pairs Lock (Empty = All)", width="stretch"):
+        cur_payload_p = st.session_state.get("last_payload") or {}
+        telem_syms_p = list((cur_payload_p.get("symbol_telemetry") or {}).keys())
+        pair_options = list(dict.fromkeys(telem_syms_p + ALL_ALERT_SYMBOLS))
+        cur_allowed = [s for s in (st.session_state.get("cfg_allowed_symbols") or []) if s in pair_options]
+        picked_allowed = st.multiselect(
+            "Trade ONLY these pairs (empty = ALL as current)",
+            options=pair_options,
+            default=cur_allowed,
+            key=f"{prefix}_allowed_pairs",
+        )
+        c_p1, c_p2 = st.columns(2)
+        with c_p1:
+            if st.button("Apply Pair Lock", width="stretch", key=f"{prefix}_apply_pairs"):
+                st.session_state["cfg_allowed_symbols"] = list(picked_allowed)
+                try:
+                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                    st.success(f"Locked to {len(picked_allowed)} pair(s)" if picked_allowed else "Unlocked: ALL pairs")
+                except Exception as exc:
+                    st.error(f"Failed: {exc}")
+        with c_p2:
+            if st.button("All Pairs (Default)", width="stretch", key=f"{prefix}_clear_pairs"):
+                st.session_state["cfg_allowed_symbols"] = []
+                try:
+                    push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                    st.info("Bot set to ALL pairs")
+                except Exception as exc:
+                    st.error(f"Failed: {exc}")
+
+    with st.popover("🛑 Manual SL / TP Override", width="stretch"):
+        st.session_state["cfg_use_manual_sl_tp"] = st.toggle(
+            "Use Manual SL / TP Points on Orders",
+            value=bool(st.session_state.get("cfg_use_manual_sl_tp", False)),
+            key=f"{prefix}_manual_sltp_toggle",
+        )
+        st.session_state["cfg_manual_sl_points"] = st.number_input(
+            "Manual SL (points)",
+            min_value=1.0,
+            max_value=5000.0,
+            value=float(st.session_state.get("cfg_manual_sl_points", 150.0)),
+            step=10.0,
+            key=f"{prefix}_manual_sl_pts",
+        )
+        st.session_state["cfg_manual_tp_points"] = st.number_input(
+            "Manual TP (points)",
+            min_value=1.0,
+            max_value=10000.0,
+            value=float(st.session_state.get("cfg_manual_tp_points", 250.0)),
+            step=10.0,
+            key=f"{prefix}_manual_tp_pts",
+        )
+        if st.button("Apply Manual SL / TP", width="stretch", key=f"{prefix}_apply_sltp"):
+            try:
+                push_mode_settings(bridge_url, bridge_secret, st.session_state["cfg_symbols"], req_timeout)
+                st.success("Manual SL/TP synced to bridge")
+            except Exception as exc:
+                st.error(f"Failed: {exc}")
+
     with st.popover("📰 Economic News Guard", width="stretch"):
         st.session_state["cfg_news_on"] = st.toggle(
             "Enable News Guard", value=bool(st.session_state["cfg_news_on"]), key=f"{prefix}_news_on"
@@ -1799,6 +1890,39 @@ def render_control_center(prefix: str):
         st.session_state["cfg_min_fx_score"] = st.slider(
             "Min Forex/GOLD PA Score", 45, 95, int(st.session_state["cfg_min_fx_score"]), key=f"{prefix}_min_fx"
         )
+        st.divider()
+        st.session_state["cfg_block_tight_sr"] = st.toggle(
+            "Block TIGHT_SR / Wall Entries",
+            value=bool(st.session_state.get("cfg_block_tight_sr", True)),
+            key=f"{prefix}_blk_tight_sr",
+        )
+        st.session_state["cfg_require_clean_sr_room"] = st.toggle(
+            "Require Clean S/R Room",
+            value=bool(st.session_state.get("cfg_require_clean_sr_room", True)),
+            key=f"{prefix}_req_sr_room",
+        )
+        st.session_state["cfg_block_weak_candles"] = st.toggle(
+            "Block Exhausted / Shrinking Candles",
+            value=bool(st.session_state.get("cfg_block_weak_candles", True)),
+            key=f"{prefix}_blk_weak_c",
+        )
+        sr_tiers = ["POOR", "MEDIUM", "STRONG"]
+        cur_tier = str(st.session_state.get("cfg_min_sr_tier", "MEDIUM")).upper()
+        st.session_state["cfg_min_sr_tier"] = st.selectbox(
+            "Min Entry-Side S/R Strength",
+            options=sr_tiers,
+            index=sr_tiers.index(cur_tier) if cur_tier in sr_tiers else 1,
+            key=f"{prefix}_min_sr_tier",
+        )
+        st.session_state["cfg_max_sl_points"] = st.number_input(
+            "Max Auto SL Distance (points, 0 = off)",
+            min_value=0.0,
+            max_value=5000.0,
+            value=float(st.session_state.get("cfg_max_sl_points", 0.0)),
+            step=25.0,
+            key=f"{prefix}_max_sl_pts",
+        )
+        st.divider()
         st.session_state["cfg_h1_sl_mult"] = st.number_input(
             "SL ATR Multiplier", min_value=0.3, max_value=5.0, value=float(st.session_state["cfg_h1_sl_mult"]), step=0.1, key=f"{prefix}_sl_mult"
         )
@@ -1944,13 +2068,15 @@ def render_live_dashboard():
     sync_ts = float(st.session_state.get("last_sync_ts") or 0.0)
     sync_age_txt = f" ({max(0, int(datetime.now().timestamp() - sync_ts))}s ago)" if sync_ts > 0 else ""
     exec_reason_lbl = str(payload.get("last_auto_exec_reason") or "IDLE")
+    allowed_lock = payload.get("allowed_symbols") if isinstance(payload.get("allowed_symbols"), list) else st.session_state.get("cfg_allowed_symbols", [])
+    lock_lbl = f"Lock: {', '.join(allowed_lock)}" if allowed_lock else "Lock: ALL"
 
     st.markdown("## ⚡ Live Market Telemetry & Action Signals")
     st.caption(
         f"Active Broker: **{active_broker_lbl}**"
         + (f" · Server: `{active_server_lbl}`" if active_server_lbl else "")
         + f" · Scanned Pairs: **{len(telem)}** · Synced: `{last_sync_lbl}`{sync_age_txt} · **{market_status['badge_text']}**"
-        + f" · Exec: `{exec_reason_lbl}`"
+        + f" · Exec: `{exec_reason_lbl}` · `{lock_lbl}`"
         + (" · **Table Frozen**" if freeze_table else "")
     )
 
@@ -2042,6 +2168,7 @@ def render_live_dashboard():
     else:
         rows = []
         active_set = set(clean_bc_list(live_active_syms)) | set(live_active_fx)
+        allowed_set = {str(s).strip().upper() for s in (allowed_lock or []) if str(s).strip()}
         search_q = (st.session_state.get("telem_search") or "").strip().lower()
         actionable_only = bool(st.session_state.get("telem_actionable_only", False))
         show_full_cols = bool(st.session_state.get("telem_full_cols", False))
@@ -2084,10 +2211,20 @@ def render_live_dashboard():
                 or gate_reason_norm == "EXEC_READY"
                 or gate_badge_norm in {"EXEC READY", "EXEC_READY"}
             )
-            if is_exec_ready:
+            has_guard_block = (
+                "TIGHT_S1" in gate_reason_norm
+                or "TIGHT_R1" in gate_reason_norm
+                or "TIGHT_SR" in gate_reason_norm
+                or "WEAK_SUPPORT" in gate_reason_norm
+                or "WEAK_RESISTANCE" in gate_reason_norm
+                or "WEAK_CANDLE" in gate_reason_norm
+                or "SL_TOO_WIDE" in gate_reason_norm
+            )
+            if has_guard_block:
+                entry_q = "GUARDED"
+            elif is_exec_ready:
                 entry_q = "EXEC_READY"
-            elif "TIGHT_S1" in gate_reason_norm or "TIGHT_R1" in gate_reason_norm:
-                entry_q = "TIGHT_SR"
+
             if search_q:
                 haystack = (
                     f"{sym} {action_val} {gate_badge} {gate_reason} {entry_q} {entry_note} "
@@ -2098,9 +2235,11 @@ def render_live_dashboard():
             sr_badge, sr_line = format_sr_table_cells(info)
             rec_lot_val, _ = recommend_lot_size(balance_val, sym, info)
             score_val = int(info.get("spike_score", 0) or 0)
+            is_locked_sym = sym.upper() in allowed_set
+            priority_badge = ("🔒" if is_locked_sym else "") + ("⭐" if sym in active_set else "")
             row = {
                 "_stars": stars_num,
-                "Priority": "⭐" if sym in active_set else "",
+                "Priority": priority_badge or "",
                 "Symbol": sym,
                 "Action": action_val,
                 "Gate": gate_badge,
